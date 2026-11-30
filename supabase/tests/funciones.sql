@@ -154,12 +154,33 @@ select t.falla(format($$insert into fondo_movimientos (fondo_id, tipo, monto, pe
 select public.usar_fondo(:'fres', 30000, '2030-03-15', 'Reparación bomba de agua');
 select t.ok((select usos = 30000 and saldo = 70100 from public.saldos_fondos() where fondo_id = :'fres'), 'usar el fondo baja su saldo');
 select t.ok((select count(*) = 1 from caja_movimientos where categoria = 'Fondo de reserva' and tipo = 'egreso' and monto = 30000), 'el uso queda como egreso en el flujo de caja');
-select t.falla(format($$select public.usar_fondo(%L, 1, null, 'x')$$, :'fman'), 'usar un fondo sin saldo');
+select t.falla(format($$select public.usar_fondo(%L, 1000, null, 'Compra urgente', false)$$, :'fman'), 'usar un fondo sin saldo, si el edificio no lo permite');
+update edificios set fondos_cfg = '{"permitir_negativo":true}' where id = :'ea';
+select public.usar_fondo(:'fman', 1000, null, 'Compra urgente', false);
+select t.ok((select saldo = -1000 from public.saldos_fondos() where fondo_id = :'fman'), 'si el edificio lo permite, un fondo sin saldo se usa y queda negativo');
 update gastos set publicado = false where periodo = '2030-03';
 select t.ok((select aportes = 0 from public.saldos_fondos() where fondo_id = :'fres'), 'al despublicar, el aporte se quita');
 update gastos set publicado = true where periodo = '2030-03';
 select t.soy(:'a2');
 select t.ok((select count(*) = 2 from public.saldos_fondos()), 'la comunidad ve los saldos de los fondos');
+-- cobrado y recaudado: cada pago se reparte entre lo cobrado ese período, en proporción
+select t.soy(:'a1');
+select t.ok((select sum(monto) = 60 from public.fondos_por_unidad() where fondo_id = :'fres' and depto = '101' and tipo = 'cobrado' and periodo = '2030-03'), 'al 101 se le cobraron 60 para el fondo (60 % de 100)');
+select t.ok((select recaudado = 0 and saldo_recaudado = 70000 from public.saldos_fondos() where fondo_id = :'fres'), 'sin pagos, el fondo recaudado no suma');
+insert into pagos (depto, periodo, monto, fecha) values ('101', '2030-03', 330, '2030-03-20') returning id as pf1 \gset
+select t.ok((select monto = 30 and pago_id = :'pf1' and fecha = '2030-03-20' from public.fondos_por_unidad() where fondo_id = :'fres' and depto = '101' and tipo = 'recaudado'), 'pagar la mitad recauda la mitad de lo cobrado para el fondo, ligado al pago');
+insert into pagos (depto, periodo, monto) values ('102', '2030-03', 440);
+select t.ok((select recaudado = 70 and saldo_recaudado = 70070 and saldo = 70100 from public.saldos_fondos() where fondo_id = :'fres'), 'el fondo recaudado suma lo pagado por cada unidad; el cobrado no cambia');
+update pagos set anulado = true, anulado_motivo = 'error' where id = :'pf1';
+select t.ok((select recaudado = 40 from public.saldos_fondos() where fondo_id = :'fres'), 'un pago anulado deja de contar como recaudado');
+-- un convenio: sus pagos recaudan para el fondo en cascada por los períodos que incluye
+select public.crear_convenio('101', array['2030-03'], 2, '2030-04-01') as cvf \gset
+select t.soy(:'a2'); select public.aceptar_convenio(:'cvf'); select t.soy(:'a1');
+insert into pagos (depto, convenio_id, monto, fecha) values ('101', :'cvf', 330, '2030-04-01');
+select t.ok((select sum(monto) = 30 from public.fondos_por_unidad() where fondo_id = :'fres' and depto = '101' and tipo = 'recaudado'), 'la cuota pagada del convenio recauda su parte del fondo');
+select t.soy(:'a2');
+select t.ok((select count(*) > 0 and bool_and(depto = '101') from public.fondos_por_unidad()), 'cada unidad ve solo lo suyo');
+select t.ok((select recaudado = 70 from public.saldos_fondos() where fondo_id = :'fres'), 'el total recaudado sí lo ve la comunidad');
 select t.falla(format($$select public.usar_fondo(%L, 1, null, 'x')$$, :'fres'), 'un residente usa un fondo');
 
 -- ---------- cargos individuales ----------
@@ -420,7 +441,35 @@ select t.falla($$insert into registro_personas (depto, relacion, nombre, rut, pe
 insert into registro_personas (depto, relacion, nombre, rut, correo, domicilio) values ('101', 'copropietario', 'Rita Rojas', '12.345.678-5', 'RITA@correo.cl', 'Los Olmos 1234, depto 101');
 select t.ok((select prop = 'Rita Rojas' from unidad_propietarios where depto = '101'), 'el nombre del copropietario queda como propietario de la unidad');
 select t.ok((select rut = '12345678-5' and correo = 'rita@correo.cl' from registro_personas where nombre = 'Rita Rojas'), 'RUT y correo quedan normalizados');
-select t.ok((select faltantes = '{}' and not confirmado from public.registro_estado() where depto = '101'), 'el 101 tiene lo mínimo, pero aún no confirma este año');
+select t.ok((select faltantes = '{"Falta el certificado de dominio de este año"}' from public.registro_estado() where depto = '101'), 'si el edificio no pide la cédula, no falta');
+reset role; select set_config('request.jwt.claim.sub', '', false);
+select t.ok((select count(*) = 0 from (select privado.pide_cedula(:'ea') x) z where x), 'por defecto no se pide la cédula');
+select t.soy(:'a1'); update edificios set registro = registro || '{"pedir_cedula":true}' where id = :'ea';
+select t.ok((select faltantes = '{"Falta el certificado de dominio de este año","Falta la cédula de un copropietario"}' and not confirmado from public.registro_estado() where depto = '101'), 'al 101 le faltan los documentos del año y aún no confirma');
+-- documentos del año (Comunidad conectada): certificado de dominio de la unidad y cédula de cada copropietario
+select id as rita from registro_personas where nombre = 'Rita Rojas' \gset
+select t.soy(:'a2');
+select t.falla(format($$insert into unidad_documentos (depto, tipo, archivo) values ('101', 'cedula', %L)$$, :'ea' || '/conectada/c.jpg'), 'cédula sin indicar de qué copropietario es');
+select t.falla(format($$insert into unidad_documentos (depto, tipo, archivo) values ('101', 'certificado_dominio', %L)$$, :'ea' || '/otra/c.pdf'), 'archivo fuera de la carpeta de la unidad');
+insert into unidad_documentos (depto, tipo, archivo, persona_id) values ('101', 'cedula', :'ea' || '/conectada/2026/ced101.jpg', :'rita') returning id as ced \gset
+insert into unidad_documentos (depto, tipo, archivo) values ('101', 'certificado_dominio', :'ea' || '/conectada/2026/dom101.pdf') returning id as dom \gset
+select t.ok((select faltantes = '{}' from public.registro_estado() where depto = '101'), 'con ambos documentos subidos, el 101 queda sin faltantes');
+select t.ok(public.puede_ver_archivo(:'ea' || '/conectada/2026/ced101.jpg'), 'la unidad ve su cédula');
+select t.soy(:'a3');
+select t.falla(format($$insert into unidad_documentos (depto, tipo, archivo, persona_id) values ('102', 'cedula', %L, %L)$$, :'ea' || '/conectada/x.jpg', :'rita'), 'subir como cédula propia la de un copropietario de otra unidad');
+select t.ok(not public.puede_ver_archivo(:'ea' || '/conectada/2026/ced101.jpg'), 'otra unidad no ve la cédula');
+select t.soy(:'a5');
+select t.ok((select count(*) = 0 from unidad_documentos where id = :'ced') and (select count(*) = 1 from unidad_documentos where id = :'dom'), 'el comité ve el certificado de dominio, no la cédula');
+select t.ok(not public.puede_ver_archivo(:'ea' || '/conectada/2026/ced101.jpg') and public.puede_ver_archivo(:'ea' || '/conectada/2026/dom101.pdf'), 'tampoco el archivo de la cédula');
+select t.soy(:'a1');
+update unidad_documentos set estado = 'rechazado', motivo = 'Ilegible' where id = :'ced';
+select t.ok((select 'Falta la cédula de un copropietario' = any(faltantes) from public.registro_estado() where depto = '101'), 'una cédula rechazada vuelve a faltar');
+select t.ok(public.puede_ver_archivo(:'ea' || '/conectada/2026/ced101.jpg'), 'la administración ve la cédula');
+-- la administración carga un seguro de unidad: queda aceptado de inmediato y con sus datos
+insert into unidad_documentos (depto, tipo, archivo, vence, aseguradora, numero, cobertura, estado) values ('101', 'otro_seguro', :'ea' || '/conectada/2026/seg101.pdf', public.hoy() + 200, ' Seguros Sur ', 'H-77', 'Contenido', 'aceptado') returning id as seg \gset
+select t.ok((select estado = 'aceptado' and revisado_por = :'a1' and aseguradora = 'Seguros Sur' from unidad_documentos where id = :'seg'), 'la administración carga un seguro ya aceptado, con sus datos');
+update unidad_documentos set persona_id = :'rita', tipo = 'cedula' where id = :'seg';
+select t.ok((select tipo = 'otro_seguro' and persona_id is null from unidad_documentos where id = :'seg'), 'el tipo y la persona de un documento no cambian');
 select t.ok((select 'Sin copropietario registrado' = any(faltantes) from public.registro_estado() where depto = '103'), 'el 103 aparece sin copropietario');
 -- el propietario informa un arrendatario: queda pendiente
 select t.soy(:'a3');
@@ -919,3 +968,26 @@ select t.soy(:'a1'); update tecnicos set oculto = true, oculto_motivo = 'Pidió 
 select t.soy(:'a2'); select t.ok((select count(*) = 0 from tecnicos), 'la administración o el comité pueden ocultar un técnico');
 select t.falla(format($$insert into tecnico_opiniones (tecnico_id, nota) values (%L, 1)$$, :'tc1'), 'opinar sobre un técnico oculto');
 \echo 'OK: técnicos recomendados'
+
+-- ============ cédulas y fondos según la configuración del edificio ============
+select t.soy(:'a1');
+select t.ok((select count(*) > 0 from unidad_documentos where tipo = 'cedula'), 'hay cédulas guardadas');
+update edificios set registro = registro || '{"pedir_cedula":false}' where id = :'ea';
+reset role; select set_config('request.jwt.claim.sub', '', false);
+select t.ok((select count(*) = 0 from unidad_documentos where tipo = 'cedula') and exists (select 1 from archivos_por_borrar where path like '%/conectada/2026/ced101.jpg'), 'al dejar de pedir la cédula se borran las guardadas, con sus fotos');
+select t.soy(:'a2');
+select t.falla(format($$insert into unidad_documentos (depto, tipo, archivo, persona_id) values ('101', 'cedula', %L, %L)$$, :'ea' || '/conectada/2026/otra.jpg', :'rita'), 'subir una cédula si el edificio no la pide');
+\echo 'OK: cédulas y fondos según la configuración'
+
+-- ============ identidad verificada en persona ============
+select t.soy(:'a1');
+select id as pv from registro_personas where nombre = 'Rita Rojas' and hasta is null limit 1 \gset
+select public.verificar_identidad(:'pv', 'Cédula vista en la oficina');
+select t.ok((select identidad_at is not null and identidad_por = :'a1' and identidad_nota = 'Cédula vista en la oficina' from registro_personas where id = :'pv'), 'la administración marca la identidad como verificada en persona, sin guardar copia');
+select t.soy(:'a2');
+select t.falla(format($$select public.verificar_identidad(%L)$$, :'pv'), 'un propietario se marca verificado');
+update registro_personas set identidad_at = null where id = :'pv';
+select t.ok((select identidad_at is not null from registro_personas where id = :'pv'), 'nadie quita ni pone la marca editando el registro');
+select t.soy(:'a1'); update registro_personas set rut = '11.111.111-1' where id = :'pv';
+select t.ok((select identidad_at is null from registro_personas where id = :'pv'), 'si cambia el RUT, la verificación se anula');
+\echo 'OK: identidad verificada en persona'

@@ -26,6 +26,7 @@ header.top .t b{display:block;font-size:15px;white-space:nowrap;overflow:hidden;
 header.top .t small{color:var(--mu);font-size:12px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;background:var(--p2);color:var(--p);white-space:nowrap}
 .pill.ok{background:var(--okbg);color:var(--ok)}.pill.wa{background:var(--wabg);color:var(--wa)}.pill.er{background:var(--erbg);color:var(--er)}.pill.in{background:var(--inbg);color:var(--in)}.pill.mu{background:#eef0f4;color:var(--mu)}
+tr.glosa th{background:var(--p2);text-align:left}tr.glosa th.num{text-align:right}
 main{flex:1;padding:14px;padding-bottom:84px;max-width:1100px;width:100%;margin:0 auto}
 @media(min-width:900px){#app{flex-direction:row}header.top{display:none}main{padding:24px 28px 40px}nav.side{display:flex!important}nav.bottom{display:none!important}}
 nav.side{display:none;flex-direction:column;width:240px;flex:none;background:var(--card);border-right:1px solid var(--bd);position:sticky;top:0;height:100vh;overflow:auto;padding:14px 10px}
@@ -151,6 +152,8 @@ input[type=radio]{width:18px;height:18px;flex:none}
   #printArea tr{break-inside:avoid}
   #printArea .muted{color:#555}
   #printArea .tot td{font-weight:700;border-top:1.5px solid #000;border-bottom:0}
+  #printArea .tot th{border-top:1.5px solid #000;border-bottom:0}
+  #printArea tr.glosa th{background:#f0f0f0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
   #printArea .pie{white-space:pre-wrap;font-size:11.5px}
 }
 /* Comunidad: chat, avisos entre vecinos y técnicos */
