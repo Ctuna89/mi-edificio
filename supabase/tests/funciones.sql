@@ -978,3 +978,16 @@ select t.ok((select count(*) = 0 from unidad_documentos where tipo = 'cedula') a
 select t.soy(:'a2');
 select t.falla(format($$insert into unidad_documentos (depto, tipo, archivo, persona_id) values ('101', 'cedula', %L, %L)$$, :'ea' || '/conectada/2026/otra.jpg', :'rita'), 'subir una cédula si el edificio no la pide');
 \echo 'OK: cédulas y fondos según la configuración'
+
+-- ============ identidad verificada en persona ============
+select t.soy(:'a1');
+select id as pv from registro_personas where nombre = 'Rita Rojas' and hasta is null limit 1 \gset
+select public.verificar_identidad(:'pv', 'Cédula vista en la oficina');
+select t.ok((select identidad_at is not null and identidad_por = :'a1' and identidad_nota = 'Cédula vista en la oficina' from registro_personas where id = :'pv'), 'la administración marca la identidad como verificada en persona, sin guardar copia');
+select t.soy(:'a2');
+select t.falla(format($$select public.verificar_identidad(%L)$$, :'pv'), 'un propietario se marca verificado');
+update registro_personas set identidad_at = null where id = :'pv';
+select t.ok((select identidad_at is not null from registro_personas where id = :'pv'), 'nadie quita ni pone la marca editando el registro');
+select t.soy(:'a1'); update registro_personas set rut = '11.111.111-1' where id = :'pv';
+select t.ok((select identidad_at is null from registro_personas where id = :'pv'), 'si cambia el RUT, la verificación se anula');
+\echo 'OK: identidad verificada en persona'

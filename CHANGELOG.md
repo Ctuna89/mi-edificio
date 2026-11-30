@@ -1,7 +1,8 @@
 # Cambios
 
-## Sin publicar
+## 0.5.0 — 2026-11-30
 
+- **Identidad verificada en persona** (Registro): la administración marca que vio la cédula original de un copropietario y que su RUT coincide, sin guardar copia; queda quién verificó y cuándo. Si cambia el RUT, la marca se anula.
 - **Opciones del edificio** (asistente de configuración y Administración → Edificio → Opciones): **pedir la cédula de identidad** de cada copropietario (por defecto no; se guarda solo la última de cada persona y, al desactivarla, se borran todas) y **permitir fondos en negativo** (por defecto no: la app avisa que no hay saldo suficiente).
 - **Comunidad conectada** (nueva sección): los documentos de cada unidad en un solo lugar. Seguros de la unidad con aseguradora, número, coberturas y vigencia; certificado de dominio vigente y foto de la cédula de identidad de cada copropietario, una vez al año. El propietario los sube (quedan en revisión) y la administración los acepta o rechaza, o los carga ella misma. Las cédulas solo las ven la administración y la propia unidad. Reemplaza a la pestaña "Unidades" de Seguros, que queda solo con las pólizas del edificio.
 - **Registro**: muestra los documentos del año de cada unidad y permite subirlos; la falta del certificado de dominio o de una cédula aparece entre los datos pendientes. El inicio del propietario le recuerda subirlos.

@@ -875,6 +875,11 @@ create table if not exists public.registro_personas (
   creado_por  uuid default auth.uid(),
   ts          timestamptz default now()
 );
+-- Identidad verificada en persona: la administración vio la cédula original y comprobó que el RUT coincide, sin
+-- guardar copia. Solo se marca con verificar_identidad(); si cambia el RUT, la marca se borra.
+alter table public.registro_personas add column if not exists identidad_at timestamptz;
+alter table public.registro_personas add column if not exists identidad_por uuid references public.usuarios(id) on delete set null;
+alter table public.registro_personas add column if not exists identidad_nota text not null default '';
 create table if not exists public.registro_confirmaciones (
   id          uuid primary key default gen_random_uuid(),
   edificio_id uuid references public.edificios(id) on delete cascade,
@@ -2908,6 +2913,12 @@ begin
   end if;
   if new.correo <> '' and new.correo !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then raise exception 'El correo de % no es válido', new.nombre; end if;
   if new.persona_juridica and coalesce(trim(new.representante), '') = '' then raise exception 'Indica el representante legal de %', new.nombre; end if;
+  -- la verificación de identidad solo la escribe verificar_identidad(); un RUT distinto la anula
+  if coalesce(current_setting('mi_edificio.interno', true), '') <> '1' then
+    if tg_op = 'INSERT' then new.identidad_at := null; new.identidad_por := null; new.identidad_nota := '';
+    else new.identidad_at := old.identidad_at; new.identidad_por := old.identidad_por; new.identidad_nota := old.identidad_nota; end if;
+  end if;
+  if tg_op = 'UPDATE' and new.rut is distinct from old.rut then new.identidad_at := null; new.identidad_por := null; new.identidad_nota := ''; end if;
   if tg_op = 'INSERT' then
     if not exists (select 1 from public.unidades where edificio_id = new.edificio_id and depto = new.depto) then raise exception 'La unidad % no existe', new.depto; end if;
     if not adm then
@@ -2932,6 +2943,19 @@ begin
   if old.hasta is not null and new.hasta is null then raise exception 'Una relación terminada no se reabre: registra una nueva'; end if;
   if new.hasta is not null then new.baja_solicitada := false; end if;
   return new;
+end $$;
+create or replace function public.verificar_identidad(p_persona uuid, p_nota text default '') returns void
+language plpgsql security definer set search_path = public as $$
+declare r public.registro_personas;
+begin
+  if not public.es_admin() then raise exception 'Solo la administración verifica identidades'; end if;
+  select * into r from public.registro_personas where id = p_persona and edificio_id = public.mi_edificio();
+  if not found then raise exception 'Persona no encontrada'; end if;
+  if r.rut is null then raise exception 'Esta persona no tiene RUT registrado'; end if;
+  if r.hasta is not null or r.estado <> 'vigente' then raise exception 'Solo se verifica a personas vigentes en el registro'; end if;
+  perform set_config('mi_edificio.interno', '1', true);
+  update public.registro_personas set identidad_at = now(), identidad_por = auth.uid(), identidad_nota = left(trim(coalesce(p_nota, '')), 200) where id = p_persona;
+  perform set_config('mi_edificio.interno', '', true);
 end $$;
 drop trigger if exists registro_antes on public.registro_personas;
 create trigger registro_antes before insert or update or delete on public.registro_personas for each row execute function public.registro_antes();
