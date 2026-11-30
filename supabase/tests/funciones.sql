@@ -154,8 +154,10 @@ select t.falla(format($$insert into fondo_movimientos (fondo_id, tipo, monto, pe
 select public.usar_fondo(:'fres', 30000, '2030-03-15', 'Reparación bomba de agua');
 select t.ok((select usos = 30000 and saldo = 70100 from public.saldos_fondos() where fondo_id = :'fres'), 'usar el fondo baja su saldo');
 select t.ok((select count(*) = 1 from caja_movimientos where categoria = 'Fondo de reserva' and tipo = 'egreso' and monto = 30000), 'el uso queda como egreso en el flujo de caja');
+select t.falla(format($$select public.usar_fondo(%L, 1000, null, 'Compra urgente', false)$$, :'fman'), 'usar un fondo sin saldo, si el edificio no lo permite');
+update edificios set fondos_cfg = '{"permitir_negativo":true}' where id = :'ea';
 select public.usar_fondo(:'fman', 1000, null, 'Compra urgente', false);
-select t.ok((select saldo = -1000 from public.saldos_fondos() where fondo_id = :'fman'), 'un fondo sin saldo se puede usar y queda negativo');
+select t.ok((select saldo = -1000 from public.saldos_fondos() where fondo_id = :'fman'), 'si el edificio lo permite, un fondo sin saldo se usa y queda negativo');
 update gastos set publicado = false where periodo = '2030-03';
 select t.ok((select aportes = 0 from public.saldos_fondos() where fondo_id = :'fres'), 'al despublicar, el aporte se quita');
 update gastos set publicado = true where periodo = '2030-03';
@@ -439,6 +441,10 @@ select t.falla($$insert into registro_personas (depto, relacion, nombre, rut, pe
 insert into registro_personas (depto, relacion, nombre, rut, correo, domicilio) values ('101', 'copropietario', 'Rita Rojas', '12.345.678-5', 'RITA@correo.cl', 'Los Olmos 1234, depto 101');
 select t.ok((select prop = 'Rita Rojas' from unidad_propietarios where depto = '101'), 'el nombre del copropietario queda como propietario de la unidad');
 select t.ok((select rut = '12345678-5' and correo = 'rita@correo.cl' from registro_personas where nombre = 'Rita Rojas'), 'RUT y correo quedan normalizados');
+select t.ok((select faltantes = '{"Falta el certificado de dominio de este año"}' from public.registro_estado() where depto = '101'), 'si el edificio no pide la cédula, no falta');
+reset role; select set_config('request.jwt.claim.sub', '', false);
+select t.ok((select count(*) = 0 from (select privado.pide_cedula(:'ea') x) z where x), 'por defecto no se pide la cédula');
+select t.soy(:'a1'); update edificios set registro = registro || '{"pedir_cedula":true}' where id = :'ea';
 select t.ok((select faltantes = '{"Falta el certificado de dominio de este año","Falta la cédula de un copropietario"}' and not confirmado from public.registro_estado() where depto = '101'), 'al 101 le faltan los documentos del año y aún no confirma');
 -- documentos del año (Comunidad conectada): certificado de dominio de la unidad y cédula de cada copropietario
 select id as rita from registro_personas where nombre = 'Rita Rojas' \gset
@@ -962,3 +968,13 @@ select t.soy(:'a1'); update tecnicos set oculto = true, oculto_motivo = 'Pidió 
 select t.soy(:'a2'); select t.ok((select count(*) = 0 from tecnicos), 'la administración o el comité pueden ocultar un técnico');
 select t.falla(format($$insert into tecnico_opiniones (tecnico_id, nota) values (%L, 1)$$, :'tc1'), 'opinar sobre un técnico oculto');
 \echo 'OK: técnicos recomendados'
+
+-- ============ cédulas y fondos según la configuración del edificio ============
+select t.soy(:'a1');
+select t.ok((select count(*) > 0 from unidad_documentos where tipo = 'cedula'), 'hay cédulas guardadas');
+update edificios set registro = registro || '{"pedir_cedula":false}' where id = :'ea';
+reset role; select set_config('request.jwt.claim.sub', '', false);
+select t.ok((select count(*) = 0 from unidad_documentos where tipo = 'cedula') and exists (select 1 from archivos_por_borrar where path like '%/conectada/2026/ced101.jpg'), 'al dejar de pedir la cédula se borran las guardadas, con sus fotos');
+select t.soy(:'a2');
+select t.falla(format($$insert into unidad_documentos (depto, tipo, archivo, persona_id) values ('101', 'cedula', %L, %L)$$, :'ea' || '/conectada/2026/otra.jpg', :'rita'), 'subir una cédula si el edificio no la pide');
+\echo 'OK: cédulas y fondos según la configuración'

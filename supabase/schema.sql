@@ -60,6 +60,10 @@ alter table public.edificios add column if not exists suspension jsonb not null 
 alter table public.edificios add column if not exists modulos jsonb not null default '{}'::jsonb;
 -- Registro de copropietarios: días para informar cambios (Decreto 7, art. 5: 60) y año del último requerimiento anual
 alter table public.edificios add column if not exists registro jsonb not null default '{"plazo_dias":60}'::jsonb;
+-- registro.pedir_cedula: si el edificio pide una foto de la cédula de cada copropietario una vez al año (lo decide la
+-- administración al configurar; por defecto no). Al desactivarlo se borran las fotos guardadas.
+-- fondos_cfg.permitir_negativo: si un fondo puede usarse por más de lo que tiene y quedar en negativo (por defecto no)
+alter table public.edificios add column if not exists fondos_cfg jsonb not null default '{"permitir_negativo":false}'::jsonb;
 -- Asambleas: días de anticipación de la citación y plazo para firmar el acta
 alter table public.edificios add column if not exists asambleas jsonb not null default '{"cita_min":5,"cita_max":15,"dias_acta":30}'::jsonb;
 alter table public.edificios add column if not exists mora_tasa numeric(6,3) not null default 0;   -- interés por mora, % mensual (0 = no se cobra)
@@ -2260,9 +2264,11 @@ end $$;
 drop trigger if exists gastos_fondos on public.gastos;
 create trigger gastos_fondos after insert or update or delete on public.gastos for each row execute function privado.tg_gastos_fondos();
 
--- Un fondo no tiene límite: si se usa más de lo que tiene, su saldo queda negativo.
+-- Un fondo no se usa por más de lo que tiene, salvo que el edificio lo permita (fondos_cfg.permitir_negativo):
+-- entonces su saldo puede quedar negativo.
 create or replace function public.fondo_mov_antes() returns trigger
 language plpgsql security definer set search_path = public as $$
+declare saldo numeric;
 begin
   if current_setting('mi_edificio.interno', true) = '1' or auth.uid() is null then return coalesce(new, old); end if;
   if tg_op = 'DELETE' then
@@ -2272,6 +2278,13 @@ begin
   if tg_op = 'UPDATE' then raise exception 'Un movimiento no se modifica: elimínalo y regístralo de nuevo'; end if;
   if new.periodo is not null then raise exception 'Los aportes de gastos comunes se anotan solos al publicar el período'; end if;
   if new.tipo <> 'ajuste' and new.monto <= 0 then raise exception 'El monto debe ser mayor que cero'; end if;
+  if new.tipo = 'uso' and not coalesce((select (e.fondos_cfg ->> 'permitir_negativo')::boolean from public.fondos f join public.edificios e on e.id = f.edificio_id where f.id = new.fondo_id), false) then
+    select f.saldo_inicial + coalesce((select sum(case when m.tipo = 'uso' then -m.monto else m.monto end) from public.fondo_movimientos m where m.fondo_id = f.id), 0)
+    into saldo from public.fondos f where f.id = new.fondo_id;
+    if new.monto > saldo then
+      raise exception 'El fondo no tiene saldo suficiente (saldo $%). Si la comunidad lo decide, se permite en Administración → Edificio → Opciones', saldo::bigint;
+    end if;
+  end if;
   new.registrado_por := auth.uid(); new.ts := now();
   return new;
 end $$;
@@ -2533,6 +2546,12 @@ $$;
 -- Documentos de unidad (Comunidad conectada): la unidad los sube (propietarios) y quedan en revisión; la
 -- administración los acepta o rechaza con motivo, o los carga ella misma ya aceptados. La cédula va ligada
 -- a un copropietario de la misma unidad en el registro.
+create schema if not exists privado;
+create or replace function privado.pide_cedula(p_e uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select (registro ->> 'pedir_cedula')::boolean from public.edificios where id = p_e), false)
+$$;
+grant execute on function privado.pide_cedula(uuid) to authenticated;
 create or replace function public.unidad_documentos_antes() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
@@ -2547,6 +2566,7 @@ begin
     if new.archivo not like new.edificio_id::text || '/seguros/%' and new.archivo not like new.edificio_id::text || '/conectada/%' then raise exception 'Archivo no válido'; end if;
     if new.tipo = 'poliza_incendio' and new.vence is null then raise exception 'Indica hasta cuándo está vigente la póliza'; end if;
     if new.tipo = 'cedula' then
+      if not privado.pide_cedula(new.edificio_id) then raise exception 'Este edificio no pide la cédula de identidad'; end if;
       if not exists (select 1 from public.registro_personas r where r.id = new.persona_id and r.edificio_id = new.edificio_id and r.depto = new.depto
                        and r.relacion = 'copropietario' and r.estado in ('vigente','pendiente') and r.hasta is null) then
         raise exception 'Indica de qué copropietario de la unidad es la cédula';
@@ -2948,7 +2968,7 @@ language sql stable security definer set search_path = public as $$
       -- documentos del año: certificado de dominio vigente de la unidad y cédula de cada copropietario
       case when not exists (select 1 from public.unidad_documentos d where d.edificio_id = u.edificio_id and d.depto = u.depto and d.tipo = 'certificado_dominio'
                               and d.estado <> 'rechazado' and extract(year from d.ts at time zone 'America/Santiago') = extract(year from public.hoy())) then 'Falta el certificado de dominio de este año' end,
-      case when exists (select 1 from public.registro_personas r where r.edificio_id = u.edificio_id and r.depto = u.depto and r.relacion = 'copropietario' and r.estado = 'vigente' and r.hasta is null
+      case when privado.pide_cedula(u.edificio_id) and exists (select 1 from public.registro_personas r where r.edificio_id = u.edificio_id and r.depto = u.depto and r.relacion = 'copropietario' and r.estado = 'vigente' and r.hasta is null
                           and not exists (select 1 from public.unidad_documentos d where d.edificio_id = u.edificio_id and d.persona_id = r.id and d.tipo = 'cedula'
                                             and d.estado <> 'rechazado' and extract(year from d.ts at time zone 'America/Santiago') = extract(year from public.hoy()))) then 'Falta la cédula de un copropietario' end
     ], null),
@@ -4188,6 +4208,43 @@ begin
 end $$;
 
 -- Tareas diarias (pg_cron en Supabase; el servidor local llama a esta misma función)
+create or replace function privado.borrar_cedulas(p_e uuid, p_todas boolean) returns int
+language plpgsql security definer set search_path = public as $$
+declare ps text[]; n int;
+begin
+  with b as (
+    select d.id, d.archivo from public.unidad_documentos d where d.edificio_id = p_e and d.tipo = 'cedula' and (p_todas
+      -- otra más nueva de la misma persona ya fue aceptada
+      or exists (select 1 from public.unidad_documentos x where x.edificio_id = p_e and x.tipo = 'cedula' and x.persona_id = d.persona_id and x.estado = 'aceptado' and x.ts > d.ts)
+      -- rechazada hace más de 30 días
+      or (d.estado = 'rechazado' and d.ts < now() - interval '30 days')
+      -- la persona ya no es copropietaria vigente
+      or not exists (select 1 from public.registro_personas r where r.id = d.persona_id and r.hasta is null and r.estado in ('vigente','pendiente')))
+  ), del as (delete from public.unidad_documentos d using b where d.id = b.id returning b.archivo)
+  select array_agg(archivo) into ps from del;
+  n := coalesce(cardinality(ps), 0);
+  if n > 0 then
+    perform privado.encolar_archivos(p_e, array(select x from unnest(ps) x where x like p_e || '/conectada/%' or x like p_e || '/seguros/%'));
+  end if;
+  return n;
+end $$;
+create or replace function privado.edificio_cedulas() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if coalesce((old.registro ->> 'pedir_cedula')::boolean, false) and not coalesce((new.registro ->> 'pedir_cedula')::boolean, false) then
+    perform privado.borrar_cedulas(new.id, true);
+  end if;
+  return null;
+end $$;
+drop trigger if exists edificio_cedulas on public.edificios;
+create trigger edificio_cedulas after update of registro on public.edificios for each row execute function privado.edificio_cedulas();
+create or replace function privado.depurar_cedulas() returns void
+language plpgsql security definer set search_path = public as $$
+declare e record;
+begin
+  for e in select id from public.edificios loop perform privado.borrar_cedulas(e.id, not privado.pide_cedula(e.id)); end loop;
+end $$;
+
 create or replace function privado.tareas_diarias() returns void
 language plpgsql security definer set search_path = public as $$
 begin
@@ -4197,6 +4254,7 @@ begin
   begin perform privado.avisos_contratos(); exception when others then raise warning 'avisos_contratos: %', sqlerrm; end;
   begin perform privado.recordatorios_cobro(); exception when others then raise warning 'recordatorios_cobro: %', sqlerrm; end;
   begin perform privado.depurar_comunidad(); exception when others then raise warning 'depurar_comunidad: %', sqlerrm; end;
+  begin perform privado.depurar_cedulas(); exception when others then raise warning 'depurar_cedulas: %', sqlerrm; end;
   perform privado.depurar();
 end $$;
 
