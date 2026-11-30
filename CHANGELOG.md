@@ -1,6 +1,6 @@
 # Cambios
 
-## Sin publicar
+## 0.4.0 — 2026-11-30
 
 - **Comunidad: el chat de los vecinos.** Participan residentes, propietarios y comité; **el comité decide si la administración y la conserjería participan**, y cada cambio se anuncia en el mismo chat. Mensajes con respuestas y fotos; no se editan: su autor o el comité los retiran (queda "Mensaje retirado" y el comité conserva lo que decía, por si hay que revisar un abuso). El inicio avisa los mensajes nuevos. **Cifrado de extremo a extremo**: mensajes y fotos se cifran en el teléfono de quien escribe y solo los participantes pueden leerlos (ni el servidor ni los respaldos). La llave de cada persona queda protegida con la contraseña de su cuenta, así que se abre sola al entrar desde cualquier equipo; al cambiar la contraseña se conserva. La administración solo recibe la llave de alguien del comité; si sale, la llave se renueva. Cada entrada, salida o cambio de llave se anuncia, y cada uno puede ver la huella de su llave para compararla en persona. El chat no pasa por la bitácora de auditoría y se borra al año.
 - **Avisos entre vecinos**: venta, regalo, busco, servicios y préstamos, con fotos, precio y un contacto opcional (con enlace para llamar y WhatsApp). Vencen a los 30 días (se renuevan), se marcan reservados o cerrados, y el comité o la administración pueden ocultar uno con un motivo. La comunidad no participa en los acuerdos ni en los pagos.
