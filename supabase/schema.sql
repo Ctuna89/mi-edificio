@@ -880,6 +880,17 @@ create table if not exists public.registro_confirmaciones (
   ts          timestamptz default now(),
   unique (edificio_id, depto, anio)
 );
+-- Comunidad conectada: los seguros individuales de cada unidad llevan sus datos (no solo el archivo).
+-- Registro: cada año la unidad comparte la cédula de cada copropietario (ligada a su fila del registro)
+-- y un certificado de dominio vigente. Las cédulas las ven solo la administración y la propia unidad.
+alter table public.unidad_documentos add column if not exists aseguradora text not null default '';
+alter table public.unidad_documentos add column if not exists numero      text not null default '';
+alter table public.unidad_documentos add column if not exists cobertura   text not null default '';
+alter table public.unidad_documentos add column if not exists persona_id  uuid references public.registro_personas(id) on delete set null;
+alter table public.unidad_documentos drop constraint if exists unidad_documentos_tipo_check;
+alter table public.unidad_documentos add constraint unidad_documentos_tipo_check
+  check (tipo in ('poliza_incendio','otro_seguro','certificado_dominio','cedula','otro'));
+create index if not exists unidad_documentos_depto_idx on public.unidad_documentos (edificio_id, depto, tipo);
 
 -- Asambleas de copropietarios (Ley 21.442; adaptado del módulo F4 de CactusOne). Quórum ponderado por la alícuota
 -- de cada unidad: ordinaria 33 % para constituirse y mayoría de los asistentes para acordar; extraordinaria
@@ -2249,9 +2260,9 @@ end $$;
 drop trigger if exists gastos_fondos on public.gastos;
 create trigger gastos_fondos after insert or update or delete on public.gastos for each row execute function privado.tg_gastos_fondos();
 
+-- Un fondo no tiene límite: si se usa más de lo que tiene, su saldo queda negativo.
 create or replace function public.fondo_mov_antes() returns trigger
 language plpgsql security definer set search_path = public as $$
-declare saldo numeric;
 begin
   if current_setting('mi_edificio.interno', true) = '1' or auth.uid() is null then return coalesce(new, old); end if;
   if tg_op = 'DELETE' then
@@ -2261,11 +2272,6 @@ begin
   if tg_op = 'UPDATE' then raise exception 'Un movimiento no se modifica: elimínalo y regístralo de nuevo'; end if;
   if new.periodo is not null then raise exception 'Los aportes de gastos comunes se anotan solos al publicar el período'; end if;
   if new.tipo <> 'ajuste' and new.monto <= 0 then raise exception 'El monto debe ser mayor que cero'; end if;
-  if new.tipo = 'uso' then
-    select f.saldo_inicial + coalesce((select sum(case when m.tipo = 'uso' then -m.monto else m.monto end) from public.fondo_movimientos m where m.fondo_id = f.id), 0)
-    into saldo from public.fondos f where f.id = new.fondo_id;
-    if new.monto > saldo then raise exception 'El fondo no tiene saldo suficiente (saldo $%)', saldo::bigint; end if;
-  end if;
   new.registrado_por := auth.uid(); new.ts := now();
   return new;
 end $$;
@@ -2291,18 +2297,97 @@ begin
   return mid;
 end $$;
 
--- Saldo de cada fondo
-create or replace function public.saldos_fondos()
-returns table (fondo_id uuid, aportes numeric, usos numeric, ajustes numeric, saldo numeric)
+-- Fondos: dos maneras de contabilizarlos.
+--  · Cobrado: lo que se cobró a la comunidad (los aportes que se anotan al publicar cada período).
+--  · Recaudado: lo que de verdad entró. Cada pago de una unidad se reparte entre lo que cobró ese período
+--    en la misma proporción (gasto común, fondos, cargos), así la parte de cada fondo queda asociada a la
+--    unidad, al período y al pago. Sigue el mismo orden que privado.recalc_unidad: primero los pagos directos
+--    al período y después los convenios, en cascada por período.
+-- Una fila por (fondo, unidad, período): 'cobrado' (fecha = vencimiento) y 'recaudado' por cada pago.
+create or replace function privado.fondos_movimientos_unidad(p_e uuid)
+returns table (fondo_id uuid, depto text, periodo text, tipo text, fecha date, monto numeric, pago_id uuid)
+language plpgsql stable security definer set search_path = public as $$
+#variable_conflict use_column
+declare g record; p record; c record; r record; per text; partes jsonb; cap jsonb := '{}'; k text; disp numeric; x numeric; reserva uuid; multas_reserva boolean;
+begin
+  select f.id into reserva from public.fondos f where f.edificio_id = p_e and f.reserva and f.activo order by f.creado limit 1;
+  select coalesce(e.multas->>'destino', 'fondo_reserva') = 'fondo_reserva' into multas_reserva from public.edificios e where e.id = p_e;
+  -- parte de cada fondo en el cobro de cada unidad (ítems marcados con fondo y, si corresponde, multas al fondo de reserva)
+  select coalesce(jsonb_agg(to_jsonb(q)), '[]') into partes from (
+    select (it.x->>'fondo')::uuid as fondo_id, gu.depto, gu.periodo,
+           coalesce((select (d->>'monto')::numeric from jsonb_array_elements(coalesce(gu.detalle, '[]')) d where d ? 'i' and (d->>'i')::int = it.n - 1),
+                    case when not exists (select 1 from jsonb_array_elements(coalesce(gu.detalle, '[]')) d where d ? 'i')
+                         then round(coalesce((it.x->>'monto')::numeric, 0) * gu.alicuota / 100) else 0 end) as parte,
+           gu.monto as cobro, coalesce(ga.vence, to_date(gu.periodo || '-01', 'YYYY-MM-DD')) as vence
+    from public.gasto_unidades gu
+    join public.gastos ga on ga.edificio_id = gu.edificio_id and ga.periodo = gu.periodo and ga.publicado
+    cross join lateral jsonb_array_elements(ga.items) with ordinality it(x, n)
+    where gu.edificio_id = p_e and coalesce(it.x->>'fondo', '') <> ''
+      and exists (select 1 from public.fondos f where f.id::text = it.x->>'fondo' and f.edificio_id = p_e)
+    union all
+    select reserva, gu.depto, gu.periodo, sum((d->>'monto')::numeric), gu.monto, coalesce(ga.vence, to_date(gu.periodo || '-01', 'YYYY-MM-DD'))
+    from public.gasto_unidades gu
+    join public.gastos ga on ga.edificio_id = gu.edificio_id and ga.periodo = gu.periodo and ga.publicado
+    cross join lateral jsonb_array_elements(coalesce(gu.detalle, '[]')) d
+    where reserva is not null and multas_reserva and gu.edificio_id = p_e and d ? 'c' and d->>'tipo' = 'multa'
+    group by gu.depto, gu.periodo, gu.monto, ga.vence
+  ) q where q.parte > 0 and q.cobro > 0;
+  for r in select * from jsonb_to_recordset(partes) as t(fondo_id uuid, depto text, periodo text, parte numeric, cobro numeric, vence date) loop
+    fondo_id := r.fondo_id; depto := r.depto; periodo := r.periodo; tipo := 'cobrado'; fecha := r.vence; monto := r.parte; pago_id := null; return next;
+    cap := cap || jsonb_build_object(r.depto || '|' || r.periodo, r.cobro);
+  end loop;
+  -- lo que entró: pagos directos al período y luego convenios, como en recalc_unidad
+  for p in select x.* from public.pagos x where x.edificio_id = p_e and not x.anulado and x.convenio_id is null and x.concepto = 'gasto'
+             and cap ? (x.depto || '|' || x.periodo) order by x.fecha, x.ts loop
+    k := p.depto || '|' || p.periodo; disp := (cap->>k)::numeric; x := least(p.monto, disp);
+    continue when x <= 0;
+    cap := cap || jsonb_build_object(k, disp - x);
+    for r in select * from jsonb_to_recordset(partes) as t(fondo_id uuid, depto text, periodo text, parte numeric, cobro numeric, vence date) where t.depto = p.depto and t.periodo = p.periodo loop
+      fondo_id := r.fondo_id; depto := r.depto; periodo := r.periodo; tipo := 'recaudado'; fecha := p.fecha; monto := round(x * r.parte / r.cobro, 2); pago_id := p.id; return next;
+    end loop;
+  end loop;
+  for c in select v.* from public.convenios v where v.edificio_id = p_e order by v.ts loop
+    for p in select x.* from public.pagos x where x.convenio_id = c.id and not x.anulado order by x.fecha, x.ts loop
+      disp := p.monto;
+      foreach per in array (select coalesce(array_agg(u order by u), '{}') from unnest(c.periodos) u) loop
+        exit when disp <= 0;
+        k := c.depto || '|' || per; continue when not cap ? k;
+        x := least(disp, (cap->>k)::numeric); continue when x <= 0;
+        cap := cap || jsonb_build_object(k, (cap->>k)::numeric - x); disp := disp - x;
+        for r in select * from jsonb_to_recordset(partes) as t(fondo_id uuid, depto text, periodo text, parte numeric, cobro numeric, vence date) where t.depto = c.depto and t.periodo = per loop
+          fondo_id := r.fondo_id; depto := r.depto; periodo := r.periodo; tipo := 'recaudado'; fecha := p.fecha; monto := round(x * r.parte / r.cobro, 2); pago_id := p.id; return next;
+        end loop;
+      end loop;
+    end loop;
+  end loop;
+end $$;
+
+-- Cobrado y recaudado de cada fondo por unidad, período y pago. La administración y el comité ven todo;
+-- cada unidad, solo lo suyo.
+create or replace function public.fondos_por_unidad()
+returns table (fondo_id uuid, depto text, periodo text, tipo text, fecha date, monto numeric, pago_id uuid)
 language sql stable security definer set search_path = public as $$
-  select f.id,
-    coalesce(sum(m.monto) filter (where m.tipo = 'aporte'), 0),
-    coalesce(sum(m.monto) filter (where m.tipo = 'uso'), 0),
-    coalesce(sum(m.monto) filter (where m.tipo = 'ajuste'), 0),
-    f.saldo_inicial + coalesce(sum(case when m.tipo = 'uso' then -m.monto else m.monto end), 0)
-  from public.fondos f left join public.fondo_movimientos m on m.fondo_id = f.id
-  where f.edificio_id = public.mi_edificio() and public.mi_rol() in ('residente','propietario','comite','admin')
-  group by f.id
+  select m.* from privado.fondos_movimientos_unidad(public.mi_edificio()) m
+  where public.mi_rol() in ('comite','admin') or (public.mi_rol() in ('residente','propietario') and public.es_mi_depto(m.depto))
+$$;
+
+-- Saldo de cada fondo, contabilizado de las dos maneras
+drop function if exists public.saldos_fondos();
+create or replace function public.saldos_fondos()
+returns table (fondo_id uuid, aportes numeric, usos numeric, ajustes numeric, saldo numeric, recaudado numeric, saldo_recaudado numeric)
+language sql stable security definer set search_path = public as $$
+  with m as (
+    select f.id, f.saldo_inicial,
+      coalesce((select sum(x.monto) from public.fondo_movimientos x where x.fondo_id = f.id and x.tipo = 'aporte'), 0) ap,
+      coalesce((select sum(x.monto) from public.fondo_movimientos x where x.fondo_id = f.id and x.tipo = 'uso'), 0) us,
+      coalesce((select sum(x.monto) from public.fondo_movimientos x where x.fondo_id = f.id and x.tipo = 'ajuste'), 0) aj
+    from public.fondos f
+    where f.edificio_id = public.mi_edificio() and public.mi_rol() in ('residente','propietario','comite','admin')
+  ), r as (
+    select u.fondo_id, sum(u.monto) rec from privado.fondos_movimientos_unidad(public.mi_edificio()) u where u.tipo = 'recaudado' group by u.fondo_id
+  )
+  select m.id, m.ap, m.us, m.aj, m.saldo_inicial + m.ap + m.aj - m.us, coalesce(r.rec, 0), m.saldo_inicial + coalesce(r.rec, 0) + m.aj - m.us
+  from m left join r on r.fondo_id = m.id
 $$;
 
 -- ---------- Datos personales (Ley 21.719) ----------
@@ -2445,7 +2530,9 @@ language sql stable security definer set search_path = public as $$
     and not exists (select 1 from public.polizas p where p.edificio_id = e.id and p.tipo = t and public.hoy() between p.desde and p.hasta)
 $$;
 
--- Documentos de unidad: la unidad los sube (propietarios); la administración los acepta o rechaza con motivo
+-- Documentos de unidad (Comunidad conectada): la unidad los sube (propietarios) y quedan en revisión; la
+-- administración los acepta o rechaza con motivo, o los carga ella misma ya aceptados. La cédula va ligada
+-- a un copropietario de la misma unidad en el registro.
 create or replace function public.unidad_documentos_antes() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
@@ -2453,15 +2540,27 @@ begin
     if auth.uid() is not null and not public.es_admin() then
       if public.mi_rol() is distinct from 'propietario' or new.depto is distinct from public.mi_depto() then raise exception 'Solo los propietarios suben los documentos de su unidad'; end if;
       new.estado := 'en_revision'; new.motivo := null; new.revisado_por := null; new.revisado_at := null;
+    elsif new.estado = 'aceptado' then
+      new.revisado_por := auth.uid(); new.revisado_at := now();
+    elsif new.estado = 'rechazado' then raise exception 'Un documento nuevo no puede quedar rechazado';
     end if;
-    if new.archivo not like new.edificio_id::text || '/seguros/%' then raise exception 'Archivo no válido'; end if;
+    if new.archivo not like new.edificio_id::text || '/seguros/%' and new.archivo not like new.edificio_id::text || '/conectada/%' then raise exception 'Archivo no válido'; end if;
     if new.tipo = 'poliza_incendio' and new.vence is null then raise exception 'Indica hasta cuándo está vigente la póliza'; end if;
+    if new.tipo = 'cedula' then
+      if not exists (select 1 from public.registro_personas r where r.id = new.persona_id and r.edificio_id = new.edificio_id and r.depto = new.depto
+                       and r.relacion = 'copropietario' and r.estado in ('vigente','pendiente') and r.hasta is null) then
+        raise exception 'Indica de qué copropietario de la unidad es la cédula';
+      end if;
+    else
+      new.persona_id := null;
+    end if;
+    new.aseguradora := trim(coalesce(new.aseguradora, '')); new.numero := trim(coalesce(new.numero, '')); new.cobertura := trim(coalesce(new.cobertura, ''));
     new.subido_por := coalesce(auth.uid(), new.subido_por); new.ts := now(); new.aviso_at := null;
     return new;
   end if;
   if current_setting('mi_edificio.interno', true) = '1' then return new; end if;
   if auth.uid() is not null and not public.es_admin() then raise exception 'Solo la administración revisa los documentos'; end if;
-  new.depto := old.depto; new.tipo := old.tipo; new.archivo := old.archivo; new.subido_por := old.subido_por; new.ts := old.ts;
+  new.depto := old.depto; new.tipo := old.tipo; new.archivo := old.archivo; new.subido_por := old.subido_por; new.ts := old.ts; new.persona_id := old.persona_id;
   if new.estado <> old.estado then
     if new.estado = 'rechazado' and coalesce(trim(new.motivo), '') = '' then raise exception 'Indica el motivo del rechazo'; end if;
     new.revisado_por := auth.uid(); new.revisado_at := now();
@@ -2474,11 +2573,12 @@ create or replace function privado.tg_push_unidad_documento() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
   if tg_op = 'INSERT' and new.estado = 'en_revision' then
-    perform privado.push(new.edificio_id, privado.usuarios_de(new.edificio_id, '{admin}'), '🛡️ Documento por revisar', 'Depto ' || new.depto || ': ' ||
-      case new.tipo when 'poliza_incendio' then 'póliza de incendio' when 'certificado_dominio' then 'certificado de dominio' else 'documento' end, '#seguros');
+    perform privado.push(new.edificio_id, privado.usuarios_de(new.edificio_id, '{admin}'), '🔗 Documento por revisar', 'Depto ' || new.depto || ': ' ||
+      case new.tipo when 'poliza_incendio' then 'póliza de incendio' when 'otro_seguro' then 'seguro de la unidad' when 'certificado_dominio' then 'certificado de dominio'
+        when 'cedula' then 'cédula de identidad' else 'documento' end, '#conectada');
   elsif tg_op = 'UPDATE' and new.estado <> old.estado and new.estado in ('aceptado','rechazado') then
-    perform privado.push(new.edificio_id, privado.usuarios_de(new.edificio_id, '{propietario}', new.depto), '🛡️ Documento ' || new.estado,
-      coalesce(nullif(new.motivo, ''), 'La administración revisó tu documento.'), '#seguros');
+    perform privado.push(new.edificio_id, privado.usuarios_de(new.edificio_id, '{propietario}', new.depto), '🔗 Documento ' || new.estado,
+      coalesce(nullif(new.motivo, ''), 'La administración revisó tu documento.'), '#conectada');
   end if;
   return null;
 end $$;
@@ -2503,9 +2603,9 @@ begin
     n := n + 1;
   end loop;
   for p in select u.* from public.unidad_documentos u where u.estado = 'aceptado' and u.vence is not null and u.aviso_at is null
-             and u.vence - public.hoy() between 0 and 30 loop
+             and u.tipo in ('poliza_incendio','otro_seguro') and u.vence - public.hoy() between 0 and 30 loop
     perform privado.push(p.edificio_id, privado.usuarios_de(p.edificio_id, '{propietario}', p.depto), '🛡️ Tu póliza vence pronto',
-      'Vence el ' || to_char(p.vence, 'DD-MM-YYYY') || '. Sube la renovación en Seguros.', '#seguros');
+      'Vence el ' || to_char(p.vence, 'DD-MM-YYYY') || '. Sube la renovación en Comunidad conectada.', '#conectada');
     perform set_config('mi_edificio.interno', '1', true);
     update public.unidad_documentos set aviso_at = now() where id = p.id;
     perform set_config('mi_edificio.interno', '', true);
@@ -2844,7 +2944,13 @@ language sql stable security definer set search_path = public as $$
     array_remove(array[
       case when not exists (select 1 from public.registro_personas r where r.edificio_id = u.edificio_id and r.depto = u.depto and r.relacion = 'copropietario' and r.estado = 'vigente' and r.hasta is null) then 'Sin copropietario registrado' end,
       case when exists (select 1 from public.registro_personas r where r.edificio_id = u.edificio_id and r.depto = u.depto and r.estado = 'vigente' and r.hasta is null and r.relacion in ('copropietario','arrendatario') and (coalesce(r.correo, '') = '' or coalesce(r.domicilio, '') = '')) then 'Falta correo o domicilio' end,
-      case when exists (select 1 from public.registro_personas r where r.edificio_id = u.edificio_id and r.depto = u.depto and r.estado = 'vigente' and r.hasta is null and r.relacion = 'arrendatario' and r.arriendo_hasta is not null and r.arriendo_hasta < public.hoy()) then 'Arriendo vencido sin actualizar' end
+      case when exists (select 1 from public.registro_personas r where r.edificio_id = u.edificio_id and r.depto = u.depto and r.estado = 'vigente' and r.hasta is null and r.relacion = 'arrendatario' and r.arriendo_hasta is not null and r.arriendo_hasta < public.hoy()) then 'Arriendo vencido sin actualizar' end,
+      -- documentos del año: certificado de dominio vigente de la unidad y cédula de cada copropietario
+      case when not exists (select 1 from public.unidad_documentos d where d.edificio_id = u.edificio_id and d.depto = u.depto and d.tipo = 'certificado_dominio'
+                              and d.estado <> 'rechazado' and extract(year from d.ts at time zone 'America/Santiago') = extract(year from public.hoy())) then 'Falta el certificado de dominio de este año' end,
+      case when exists (select 1 from public.registro_personas r where r.edificio_id = u.edificio_id and r.depto = u.depto and r.relacion = 'copropietario' and r.estado = 'vigente' and r.hasta is null
+                          and not exists (select 1 from public.unidad_documentos d where d.edificio_id = u.edificio_id and d.persona_id = r.id and d.tipo = 'cedula'
+                                            and d.estado <> 'rechazado' and extract(year from d.ts at time zone 'America/Santiago') = extract(year from public.hoy()))) then 'Falta la cédula de un copropietario' end
     ], null),
     exists (select 1 from public.registro_confirmaciones c where c.edificio_id = u.edificio_id and c.depto = u.depto and c.anio = extract(year from public.hoy())::int),
     (select count(*)::int from public.registro_personas r where r.edificio_id = u.edificio_id and r.depto = u.depto and (r.estado = 'pendiente' or (r.baja_solicitada and r.hasta is null)))
@@ -4947,7 +5053,7 @@ select public._pol('polizas','pol_upd','update','public.es_admin()');
 select public._pol('siniestros','sin_sel','select','public.mi_rol() in (''comite'',''admin'')');
 select public._pol('siniestros','sin_ins','insert','public.es_admin()');
 select public._pol('siniestros','sin_upd','update','public.es_admin()');
-select public._pol('unidad_documentos','ud_sel','select','public.mi_rol() in (''comite'',''admin'') or (public.mi_rol() = ''propietario'' and public.es_mi_depto(depto))');
+select public._pol('unidad_documentos','ud_sel','select','public.es_admin() or (public.mi_rol() = ''comite'' and tipo <> ''cedula'') or (public.mi_rol() = ''propietario'' and public.es_mi_depto(depto))');
 select public._pol('unidad_documentos','ud_ins','insert','public.es_admin() or (public.mi_rol() = ''propietario'' and public.es_mi_depto(depto))');
 select public._pol('unidad_documentos','ud_upd','update','public.es_admin()');
 -- registro reservado: la administración y la propia unidad (conserjería y comité, solo por ver_condiciones con motivo)
@@ -5427,6 +5533,11 @@ begin
   if c = 'facturas' then return r in ('comite','admin'); end if;
   if c = 'seguros' then
     return r in ('comite','admin') or (r = 'propietario' and exists (select 1 from public.unidad_documentos d where d.edificio_id = e and d.archivo = p_name and d.depto = public.mi_depto()));
+  end if;
+  if c = 'conectada' then
+    -- documentos de cada unidad: la cédula solo la ven la administración y la propia unidad
+    return r = 'admin' or exists (select 1 from public.unidad_documentos d where d.edificio_id = e and d.archivo = p_name
+      and ((r = 'comite' and d.tipo <> 'cedula') or (r = 'propietario' and public.es_mi_depto(d.depto))));
   end if;
   if c = 'multas' then
     return r in ('comite','admin') or exists (select 1 from public.infracciones x where x.edificio_id = e

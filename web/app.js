@@ -155,6 +155,7 @@ const MODULES = [
   {id:'inicio', ic:'🏠', t:'Inicio', roles:Object.keys(ROLES)},
   {id:'gastos', ic:'💳', t:'Gastos comunes', d:'Consulta y desglose', roles:['residente','propietario','comite','admin']},
   {id:'finanzas', ic:'💰', t:'Finanzas', d:'Pagos, morosidad, convenios y caja', roles:['comite','admin']},
+  {id:'fondos', ic:'🏦', t:'Fondos', d:'Fondo de reserva y otros: saldos, aportes y usos', roles:['residente','propietario','comite','admin']},
   {id:'reservas', ic:'📅', t:'Reservas', d:'Áreas comunes', roles:['residente','propietario','conserje','comite','admin']},
   {id:'incidencias', ic:'🛠️', t:'Incidencias', d:'Reportar problemas', roles:['residente','propietario','conserje','comite','admin']},
   {id:'mensajes', ic:'💬', t:'Mensajes', d:'Conserjería, comité, administración', roles:['residente','propietario','conserje','comite','admin']},
@@ -169,7 +170,8 @@ const MODULES = [
   {id:'lecturas', ic:'🔢', t:'Lecturas', d:'Medidores de agua caliente, calefacción…', roles:['conserje','comite','admin']},
   {id:'asambleas', ic:'🏛️', t:'Asambleas', d:'Citación, poderes, quórum y votaciones', roles:['residente','propietario','comite','admin']},
   {id:'registro', ic:'📇', t:'Registro', d:'Copropietarios, arrendatarios y ocupantes', roles:['residente','propietario','comite','admin']},
-  {id:'seguros', ic:'🛡️', t:'Seguros', d:'Pólizas del edificio y de cada unidad', roles:['propietario','comite','admin']},
+  {id:'seguros', ic:'🛡️', t:'Seguros', d:'Pólizas del edificio y siniestros', roles:['comite','admin']},
+  {id:'conectada', ic:'🔗', t:'Comunidad conectada', d:'Seguros, certificado de dominio y cédula de cada unidad', roles:['propietario','comite','admin']},
   {id:'multas', ic:'⚖️', t:'Multas', d:'Casos de infracción: cargos, descargos y resolución', roles:['residente','propietario','conserje','comite','admin']},
   {id:'emergencia', ic:'🚨', t:'Emergencias', d:'Plan, teléfonos, responsables y simulacros', roles:['residente','propietario','conserje','comite','admin']},
   {id:'proveedores', ic:'🤝', t:'Proveedores', d:'Contratos, certificaciones y vencimientos', roles:['comite','admin']},
@@ -486,21 +488,22 @@ function inicioEstado(r){
       return {D,enc,msj,encs,votos,res,infs,udocs,sps,regs,asms,cimp,clec}; },
     ({D,enc,msj,encs,votos,res,infs,udocs,sps,regs,asms,cimp,clec})=>{
       const spA=(sps||[]).find(x=>['avisada','solicitada','suspendida','por_reponer'].includes(x.estado));
-      const ultPol=(udocs||[]).filter(x=>x.tipo==='poliza_incendio')[0], polAviso=ultPol&&(ultPol.estado==='rechazado'||(ultPol.estado==='aceptado'&&ultPol.vence&&diasA(ultPol.vence)<=30)); const el=$('#homeEstado'); if(!el) return;
+      const ultPol=(udocs||[]).filter(x=>x.tipo==='poliza_incendio'&&x.depto===dep)[0], polAviso=ultPol&&(ultPol.estado==='rechazado'||(ultPol.estado==='aceptado'&&ultPol.vence&&diasA(ultPol.vence)<=30)); const el=$('#homeEstado'); if(!el) return;
       const z=D?.U[dep], pubs=(D?.gastos||[]).filter(g=>g.publicado).sort((a,b)=>a.periodo<b.periodo?1:-1), g=pubs[0], mio=g&&z?.rows.find(x=>x.periodo===g.periodo);
       const ya=new Set(votos.map(v=>v.encuesta_id)), porVotar=encs.filter(x=>(!x.cierra||x.cierra>=hoy)&&!ya.has(x.id)&&(!x.solo_propietarios||r==='propietario')).length;
       const conv=(z?.convs||[]).filter(c=>c.estado==='propuesto').length, cargosInf=(infs||[]).filter(c=>c.estado==='cargos'&&c.descargos_hasta>=hoy&&!c.descargos_at), prox=res.filter(x=>['pendiente','aprobada'].includes(x.estado))[0];
       const total=(z?.deuda||0)+(z?.interes||0), otros=mio?total-(mio.saldo||0):total;
       const cobro=g&&mio?`<div class="card resumen"><div class="row" style="align-items:flex-start"><div class="grow"><div class="small muted">Gasto común de ${esc(fmtMonth(g.periodo))} · Depto ${esc(dep)}</div>
-          <div class="monto">${clp(mio.monto)}</div><div class="small">${mio.pagado?'Pagado. ¡Gracias!':g.vence?(g.vence<hoy?`<b style="color:var(--er)">Venció el ${esc(fmtDay(g.vence))}</b>`:`Vence el ${esc(fmtDay(g.vence))}`):''}${!mio.pagado&&Number(mio.pagado_monto)>0?` · abonado ${clp(mio.pagado_monto)}`:''}</div></div>
+          <div class="monto">${clp(mio.monto)}</div>${lineaGlosas(g,mio)?`<div class="small muted">${esc(lineaGlosas(g,mio))}</div>`:''}<div class="small">${mio.pagado?'Pagado. ¡Gracias!':g.vence?(g.vence<hoy?`<b style="color:var(--er)">Venció el ${esc(fmtDay(g.vence))}</b>`:`Vence el ${esc(fmtDay(g.vence))}`):''}${!mio.pagado&&Number(mio.pagado_monto)>0?` · abonado ${clp(mio.pagado_monto)}`:''}</div></div>
           ${estadoCobro(mio)}</div>
           ${otros>0?`<div class="note" style="margin:10px 0 0">Además tienes ${clp(otros)} pendientes de meses anteriores${z?.interes?' e intereses por mora':''}. Total por pagar: <b>${clp(total)}</b>.</div>`:''}
           <div class="row wrap" style="margin-top:12px;gap:8px"><a class="btn" href="#gastos">Ver desglose</a>${S.cfg?.datos_bancarios&&!mio.pagado?'<a class="btn sec" href="#gastos">Datos para transferir</a>':''}</div></div>`
         :`<div class="card resumen"><div class="small muted">Gastos comunes · Depto ${esc(dep)}</div><div style="margin-top:6px">${total>0?`Tienes ${clp(total)} por pagar. <a href="#gastos">Ver detalle</a>`:'Aún no hay un período de gastos comunes publicado.'}</div></div>`;
       const regPend=r==='propietario'&&modAbierto('registro')&&regs&&regs[0]&&!regs[0].confirmado;
+      const docsPend=r==='propietario'&&modAbierto('conectada')&&(regs||[]).some(x=>x.depto===dep&&x.faltantes.some(f=>/certificado de dominio|cédula/.test(f)));
       const asmP=(asms||[]).filter(x=>['citada','en_curso'].includes(x.estado)).sort((x,y)=>x.fecha<y.fecha?-1:1)[0];
       const sinConf=(cimp||[]).filter(c=>!(clec||[]).some(x=>x.comunicado_id===c.id&&x.confirmado));
-      const items=[...sinConf.map(c=>fila('📣','Comunicado importante: '+c.titulo,'#comunicados','er','Léelo y confirma la lectura')), asmP?fila('🏛️',asmP.estado==='en_curso'?'Asamblea en curso: registra tu asistencia':'Asamblea '+TIPO_ASM[asmP.tipo].toLowerCase(),'#asambleas--'+asmP.id,asmP.estado==='en_curso'?'er':'in',fechaHora(asmP.fecha)+(asmP.estado==='citada'?'. Si no puedes ir, da un poder.':'')):'', regPend?fila('📇','Confirma el registro de tu unidad','#registro','wa','Revisa los datos de copropietarios, arrendatarios y ocupantes (una vez al año)'):'', spA?fila('⚡',spA.estado==='por_reponer'?'Se repondrá tu suministro eléctrico':spA.estado==='avisada'?'Aviso previo de suspensión de luz':'Suministro eléctrico suspendido','#gastos','er',spA.estado==='por_reponer'?'A más tardar el '+fmtDay(spA.reponer_antes):spA.estado==='avisada'?`Por ${spA.cuotas} cuotas impagas, desde el ${fmtDay(spA.fecha_prevista)}. Regulariza con un pago o un convenio.`:'Regulariza con un pago o un convenio para reponerlo.'):'', polAviso?fila('🛡️',ultPol.estado==='rechazado'?'Tu póliza de incendio fue rechazada':'Tu póliza de incendio vence pronto','#seguros',ultPol.estado==='rechazado'?'er':'wa',ultPol.estado==='rechazado'?(ultPol.motivo||''):'Vence el '+fmtDay(ultPol.vence)+'. Sube la renovación.'):'', cargosInf.length?fila(cargosInf.length,cargosInf.length===1?'Notificación de cargos':'Notificaciones de cargos','#multas','er','Puedes presentar descargos hasta el '+fmtDay(cargosInf[0].descargos_hasta)):'', conv?fila(conv,'Convenio de pago por revisar','#gastos','wa','La administración te propuso un convenio'):'', enc?fila(enc,enc===1?'Encomienda por retirar':'Encomiendas por retirar','#encomiendas','in','En conserjería'):'',
+      const items=[...sinConf.map(c=>fila('📣','Comunicado importante: '+c.titulo,'#comunicados','er','Léelo y confirma la lectura')), asmP?fila('🏛️',asmP.estado==='en_curso'?'Asamblea en curso: registra tu asistencia':'Asamblea '+TIPO_ASM[asmP.tipo].toLowerCase(),'#asambleas--'+asmP.id,asmP.estado==='en_curso'?'er':'in',fechaHora(asmP.fecha)+(asmP.estado==='citada'?'. Si no puedes ir, da un poder.':'')):'', regPend?fila('📇','Confirma el registro de tu unidad','#registro','wa','Revisa los datos de copropietarios, arrendatarios y ocupantes (una vez al año)'):'', spA?fila('⚡',spA.estado==='por_reponer'?'Se repondrá tu suministro eléctrico':spA.estado==='avisada'?'Aviso previo de suspensión de luz':'Suministro eléctrico suspendido','#gastos','er',spA.estado==='por_reponer'?'A más tardar el '+fmtDay(spA.reponer_antes):spA.estado==='avisada'?`Por ${spA.cuotas} cuotas impagas, desde el ${fmtDay(spA.fecha_prevista)}. Regulariza con un pago o un convenio.`:'Regulariza con un pago o un convenio para reponerlo.'):'', docsPend?fila('🔗','Sube los documentos del año de tu unidad','#conectada','wa','Certificado de dominio vigente y cédula de identidad de cada copropietario'):'', polAviso?fila('🛡️',ultPol.estado==='rechazado'?'Tu póliza de incendio fue rechazada':'Tu póliza de incendio vence pronto','#conectada',ultPol.estado==='rechazado'?'er':'wa',ultPol.estado==='rechazado'?(ultPol.motivo||''):'Vence el '+fmtDay(ultPol.vence)+'. Sube la renovación.'):'', cargosInf.length?fila(cargosInf.length,cargosInf.length===1?'Notificación de cargos':'Notificaciones de cargos','#multas','er','Puedes presentar descargos hasta el '+fmtDay(cargosInf[0].descargos_hasta)):'', conv?fila(conv,'Convenio de pago por revisar','#gastos','wa','La administración te propuso un convenio'):'', enc?fila(enc,enc===1?'Encomienda por retirar':'Encomiendas por retirar','#encomiendas','in','En conserjería'):'',
         msj?fila(msj,msj===1?'Mensaje sin leer':'Mensajes sin leer','#mensajes','in'):'', porVotar?fila(porVotar,porVotar===1?'Votación abierta':'Votaciones abiertas','#encuestas','wa','Tu unidad aún no vota'):'',
         prox?fila('📅',`Reserva: ${prox.espacio_nombre}`,'#reservas','mu',`${fmtDay(prox.fecha)} de ${pad(prox.h_ini)}:00 a ${pad(prox.h_fin)}:00${prox.estado==='pendiente'?' · por aprobar':''}`):''].filter(Boolean);
       const otras=(S.misUnidades||[]).length>1?`<div class="card"><h3>Tus unidades</h3><div class="list">${S.misUnidades.map(x=>{ const zz=D?.U[x.depto]; const t=(zz?.deuda||0)+(zz?.interes||0);
@@ -536,7 +539,7 @@ function inicioEstado(r){
       (falt||[]).forEach(t=>add('!',`Sin póliza vigente: ${TIPO_POLIZA[t]||t}`,'#seguros','er',t==='incendio'?'Obligatoria por ley (Ley 21.442, art. 43)':''));
       const porVencer=[...new Set(pols.map(p=>p.tipo))].map(t=>pols.filter(p=>p.tipo===t&&p.desde<=hoy).sort((a,b)=>a.desde<b.desde?1:-1)[0]).filter(p=>p&&p.hasta>=hoy&&diasA(p.hasta)<=60);
       porVencer.forEach(p=>add(diasA(p.hasta)+' d',`Póliza de ${(TIPO_POLIZA[p.tipo]||p.tipo).split(' (')[0].toLowerCase()} por vencer`,'#seguros',diasA(p.hasta)<=15?'er':'wa','Vence el '+fmtDay(p.hasta)));
-      add(udocs.filter(x=>x.estado==='en_revision').length,'Documentos de unidades por revisar','#seguros--unidades','wa','Pólizas y certificados subidos por propietarios'); }
+      add(udocs.filter(x=>x.estado==='en_revision').length,'Documentos de unidades por revisar','#conectada--revisar','wa','Seguros, certificados de dominio y cédulas subidos por propietarios'); }
     if(['conserje','admin','comite'].includes(r)&&modAbierto('ingresos')){ const pi=await q(T('proveedor_ingresos').select('estado,programado').in('estado',['programado','dentro'])).catch(()=>[]);
       if(r==='conserje') add(pi.filter(x=>x.estado==='dentro').length,'Proveedores dentro del edificio','#ingresos','in','Registra su salida al irse');
       add(pi.filter(x=>x.estado==='programado'&&x.programado===hoy).length,'Proveedores que vienen hoy','#ingresos','in'); }
@@ -629,9 +632,28 @@ const txtReparto=it=>{ const p=it.prorrateo||'alicuota';
 function desgloseUnidad(g, gu){
   const items=g.items||[], det=Array.isArray(gu?.detalle)?gu.detalle:[], md=it=>medidores().find(x=>x.id===it.medidor);
   const conDet=det.some(d=>d.i!=null);
-  const lineas=items.map((it,i)=>{ const d=det.find(x=>x.i===i); return {t:it.categoria, d:it.descripcion||'', total:Number(it.monto)||0, parte:conDet?(d?Number(d.monto):0):Math.round((Number(it.monto)||0)*Number(gu?.alicuota||0)/100), consumo:d&&d.consumo!=null?Number(d.consumo):null, unidad:md(it)?.unidad||'', reparto:txtReparto(it)}; }).filter(l=>!conDet||l.parte>0||l.consumo!=null);
+  const lineas=items.map((it,i)=>{ const d=det.find(x=>x.i===i); return {t:it.categoria, d:it.descripcion||'', total:Number(it.monto)||0, fondo:it.fondo||'', parte:conDet?(d?Number(d.monto):0):Math.round((Number(it.monto)||0)*Number(gu?.alicuota||0)/100), consumo:d&&d.consumo!=null?Number(d.consumo):null, unidad:md(it)?.unidad||'', reparto:txtReparto(it)}; }).filter(l=>!conDet||l.parte>0||l.consumo!=null);
   det.filter(d=>d.c).forEach(d=>lineas.push({t:TIPO_CARGO[d.tipo]||'Cargo', d:d.descripcion||'', total:null, parte:Number(d.monto), cargo:true}));
   return lineas; }
+// La boleta separa en glosas el gasto común, los fondos (que se cobran junto con él, pero no son gasto) y los
+// cargos propios de la unidad. El gasto común es lo que queda del cobro, así las glosas siempre suman el total.
+function glosasUnidad(g, gu){ const ls=desgloseUnidad(g,gu), suma=f=>ls.filter(f).reduce((a,l)=>a+(Number(l.parte)||0),0);
+  const fondos=suma(l=>l.fondo&&!l.cargo), cargos=suma(l=>l.cargo), total=Number(gu?.monto)||0;
+  return {ls, total, fondos, cargos, gc:total-fondos-cargos}; }
+const fondosEdificio=g=>(g.items||[]).filter(it=>it.fondo).reduce((a,it)=>a+(Number(it.monto)||0),0);
+// Tabla del cobro de una unidad agrupada por glosa (pantalla y PDF)
+function tablaCobro(g, gu, {pantalla=false}={}){ const G=glosasUnidad(g,gu), ls=G.ls, totFon=fondosEdificio(g);
+  const fila=l=>`<tr><td style="padding-left:18px">${esc(l.t)}${pantalla&&l.cargo?' <span class="pill wa">Solo tu unidad</span>':''}${pantalla?'<br><span class="muted small">':' <span class="muted">'}${esc(l.d)}${l.d&&l.reparto?' · ':''}${l.reparto?'se reparte '+esc(l.reparto):''}${l.consumo!=null?` · <b>tu consumo: ${numCL(l.consumo,3)} ${esc(l.unidad)}</b>`:''}</span></td><td class="num">${l.total==null?'—':clp(l.total)}</td><td class="num">${clp(l.parte)}</td></tr>`;
+  const glosa=(t,tot,parte,lineas)=>lineas.length?`<tr class="glosa"><th>${t}</th><th class="num">${tot==null?'—':clp(tot)}</th><th class="num">${clp(parte)}</th></tr>${lineas.map(fila).join('')}`:'';
+  return `<table><thead><tr><th>Glosa</th><th class="num">Total edificio</th><th class="num">Tu parte</th></tr></thead><tbody>
+    ${glosa('Gasto común', Number(g.total)-totFon, G.gc, ls.filter(l=>!l.fondo&&!l.cargo))}${glosa('Fondos', totFon, G.fondos, ls.filter(l=>l.fondo&&!l.cargo))}${glosa('Cargos de tu unidad', null, G.cargos, ls.filter(l=>l.cargo))}
+    <tr class="tot"><th>Total a pagar</th><th class="num">${clp(g.total)}</th><th class="num">${clp(G.total)}</th></tr></tbody></table>`; }
+function glosasXls(g, gu, B){ const G=glosasUnidad(g,gu), totFon=fondosEdificio(g), out=[];
+  const fila=l=>['   '+l.t,[l.d,l.reparto?'se reparte '+l.reparto:''].filter(Boolean).join(' · '),l.total==null?'':l.total,l.parte,l.consumo==null?'':l.consumo+' '+l.unidad];
+  [['Gasto común',Number(g.total)-totFon,G.gc,G.ls.filter(l=>!l.fondo&&!l.cargo)],['Fondos',totFon,G.fondos,G.ls.filter(l=>l.fondo&&!l.cargo)],['Cargos de tu unidad','',G.cargos,G.ls.filter(l=>l.cargo)]]
+    .forEach(([t,tot,parte,ls])=>{ if(!ls.length) return; out.push([B(t),'',B(tot),B(parte),''], ...ls.map(fila)); });
+  return out; }
+const lineaGlosas=(g,gu)=>{ const G=glosasUnidad(g,gu); return G.fondos||G.cargos?['Gasto común '+clp(G.gc), G.fondos?'Fondos '+clp(G.fondos):'', G.cargos?'Cargos '+clp(G.cargos):''].filter(Boolean).join(' · '):''; };
 VIEWS.gastos = function(){
   const staff = ['comite','admin'].includes(role());
   setMain(`<h1>Gastos comunes</h1>${isAdmin()?`<div class="row" style="margin-bottom:12px"><button class="btn" id="bNuevoG">+ Nuevo período</button></div>`:''}<div id="gList"></div><div id="gCuenta"></div><div id="gFondos"></div>`);
@@ -639,7 +661,7 @@ VIEWS.gastos = function(){
   $('#bNuevoG')?.addEventListener('click',()=>formGasto());
   let aviso=null; $('#gList').addEventListener('click',e=>{ const x=e.target.closest('[data-x]'); if(x&&aviso?.mio) exportGasto(x.dataset.x, aviso.g, null, aviso.mio); });
   if(!staff) watch(['fondos','fondo_movimientos'], async()=>{ const [f,sd]=await Promise.all([q(T('fondos').select('*').eq('activo',true)), q(sb.rpc('saldos_fondos')).catch(()=>[])]); return {f,sd}; }, ({f,sd})=>{ const el=$('#gFondos'); if(!el) return;
-    el.innerHTML=f.length?`<h2>Fondos del edificio</h2><div class="kpi">${f.map(x=>`<div class="k"><b>${clp(sd.find(y=>y.fondo_id===x.id)?.saldo||0)}</b><span>${esc(x.nombre)}</span></div>`).join('')}</div>`:''; }, {silent:true});
+    el.innerHTML=f.length?`<h2>Fondos del edificio${modAbierto('fondos')?' <a href="#fondos" class="small" style="font-weight:400">ver detalle</a>':''}</h2><div class="kpi">${f.map(x=>`<div class="k"><b>${clp(sd.find(y=>y.fondo_id===x.id)?.saldo||0)}</b><span>${esc(x.nombre)}</span></div>`).join('')}</div>`:''; }, {silent:true});
   watch(['gastos','gasto_unidades'], async()=>{ const g=await q(T('gastos').select('*').order('periodo',{ascending:false}).limit(24)); const gu=await q(T('gasto_unidades').select('*')); return {g,gu}; }, ({g,gu})=>{
     const el=$('#gList'); if(!el) return;
     const pr={}; gu.forEach(x=>{ (pr[x.periodo]=pr[x.periodo]||{})[x.depto]=x; });
@@ -649,16 +671,13 @@ VIEWS.gastos = function(){
       $$('#gList [data-g]').forEach(it=>it.addEventListener('click',()=>detalleGastoAdmin(g.find(x=>x.periodo===it.dataset.g), pr[it.dataset.g]||{})));
     } else {
       const dep=myDepto(); const vis=g.filter(x=>x.publicado); if(!vis.length){ el.innerHTML='<div class="empty">Aún no hay períodos publicados.</div>'; return; }
-      const cur=vis[0]; const mio=pr[cur.periodo]?.[dep]; aviso={g:cur, mio}; const ls=mio?desgloseUnidad(cur,mio):[];
+      const cur=vis[0]; const mio=pr[cur.periodo]?.[dep]; aviso={g:cur, mio};
       el.innerHTML = `<div class="card"><div class="row"><div class="grow"><span class="muted small">${esc(fmtMonth(cur.periodo))} · Depto ${esc(dep)}</span><div style="font-size:28px;font-weight:700">${mio?clp(mio.monto):'—'}</div></div>${mio?`<span class="pill ${mio.pagado?'ok':'wa'}">${mio.pagado?'Pagado':'Pendiente'}</span>`:''}</div>
-      ${mio?`<div class="small muted" style="margin:6px 0 10px">Alícuota ${Number(mio.alicuota)}% · Vence ${cur.vence?fmtDay(cur.vence):'—'}</div>`:'<div class="small muted">Tu unidad no está en el prorrateo de este período. Consulta a administración.</div>'}
+      ${mio?`<div class="small muted" style="margin:6px 0 10px">${lineaGlosas(cur,mio)?esc(lineaGlosas(cur,mio))+'<br>':''}Alícuota ${Number(mio.alicuota)}% · Vence ${cur.vence?fmtDay(cur.vence):'—'}</div>`:'<div class="small muted">Tu unidad no está en el prorrateo de este período. Consulta a administración.</div>'}
       ${S.cfg?.datos_bancarios?`<details><summary>Datos para transferir</summary><pre style="white-space:pre-wrap;font:inherit;margin:8px 0 0">${esc(S.cfg.datos_bancarios)}</pre></details>`:''}
       ${mio?`<div class="row" style="margin-top:10px;gap:6px"><button class="btn sec sm" data-x="pdf">Descargar PDF</button><button class="btn sec sm" data-x="xls">Descargar Excel</button></div>`:''}</div>
-      <h2>Desglose del período</h2><div class="card" style="overflow:auto"><table><thead><tr><th>Ítem</th><th class="num">Total edificio</th><th class="num">Tu parte</th></tr></thead><tbody>
-      ${mio?ls.map(l=>`<tr><td>${esc(l.t)}${l.cargo?' <span class="pill wa">Solo tu unidad</span>':''}<br><span class="muted small">${esc(l.d)}${l.d&&l.reparto?' · ':''}${l.reparto?'Se reparte '+esc(l.reparto):''}${l.consumo!=null?` · <b>tu consumo: ${numCL(l.consumo,3)} ${esc(l.unidad)}</b>`:''}</span></td><td class="num">${l.total==null?'—':clp(l.total)}</td><td class="num">${clp(l.parte)}</td></tr>`).join('')
-        :(cur.items||[]).map(it=>`<tr><td>${esc(it.categoria)}</td><td class="num">${clp(it.monto)}</td><td class="num">—</td></tr>`).join('')}
-      <tr><th>Total</th><th class="num">${clp(cur.total)}</th><th class="num">${mio?clp(mio.monto):'—'}</th></tr></tbody></table></div>
-      <h2>Historial</h2><div class="list">${vis.slice(1).map(x=>{const m=pr[x.periodo]?.[dep]; return `<div class="item static"><div class="hd"><b>${esc(fmtMonth(x.periodo))}</b>${m?`<span class="pill ${m.pagado?'ok':'wa'}">${m.pagado?'Pagado':'Pendiente'}</span>`:''}</div><div class="meta">${m?clp(m.monto):'—'} · total edificio ${clp(x.total)}</div></div>`;}).join('')||'<div class="empty">Sin períodos anteriores</div>'}</div>`;
+      <h2>Desglose del período</h2><div class="card" style="overflow:auto">${mio?tablaCobro(cur, mio, {pantalla:true}):`<table><thead><tr><th>Ítem</th><th class="num">Total edificio</th></tr></thead><tbody>${(cur.items||[]).map(it=>`<tr><td>${esc(it.categoria)}${it.fondo?' <span class="pill in">Fondo</span>':''}</td><td class="num">${clp(it.monto)}</td></tr>`).join('')}<tr><th>Total</th><th class="num">${clp(cur.total)}</th></tr></tbody></table>`}</div>
+      <h2>Historial</h2><div class="list">${vis.slice(1).map(x=>{const m=pr[x.periodo]?.[dep]; return `<div class="item static"><div class="hd"><b>${esc(fmtMonth(x.periodo))}</b>${m?`<span class="pill ${m.pagado?'ok':'wa'}">${m.pagado?'Pagado':'Pendiente'}</span>`:''}</div><div class="meta">${m?clp(m.monto)+(lineaGlosas(x,m)?' ('+esc(lineaGlosas(x,m))+')':''):'—'} · total edificio ${clp(x.total)}</div></div>`;}).join('')||'<div class="empty">Sin períodos anteriores</div>'}</div>`;
     }
   });
 };
@@ -730,19 +749,18 @@ async function exportGasto(tipo, g, pr, mio){
   const c=S.cfg||{}; const items=g.items||[]; const mes=fmtMonth(g.periodo);
   const dmy=d=>d?String(d).slice(8,10)+'-'+String(d).slice(5,7)+'-'+String(d).slice(0,4):'—';
   const us=Object.values(pr||{}).sort((a,b)=>porNum(a.depto,b.depto));
-  const ls=mio?desgloseUnidad(g,mio):[];
   const archivo='gastos-comunes-'+g.periodo+(mio?'-depto-'+seg(mio.depto):'');
   const parteDe=(u,i)=>{ const d=(u.detalle||[]).find(x=>x.i===i); return d?Number(d.monto):((u.detalle||[]).some(x=>x.i!=null)?0:Math.round(Number(items[i].monto)*Number(u.alicuota)/100)); };
-  const cargoDe=u=>(u.detalle||[]).filter(d=>d.c).reduce((a,d)=>a+Number(d.monto),0);
+  const cargoDe=u=>(u.detalle||[]).filter(d=>d.c).reduce((a,d)=>a+Number(d.monto),0), fonDe=u=>glosasUnidad(g,u).fondos, totFon=fondosEdificio(g);
   if(tipo==='xls'){
     const B=v=>({v,b:true}); let hojas;
     if(mio) hojas=[{name:'Aviso de cobro', widths:[34,40,16,16,14], rows:[[B(c.nombre||'')],[B('Gastos comunes '+mes)],[],['Unidad',String(mio.depto)],['Alícuota %',Number(mio.alicuota)],['Vencimiento',dmy(g.vence)],['Estado',mio.pagado?'Pagado':'Pendiente'],[],
-      [B('Ítem'),B('Detalle'),B('Total edificio'),B('Tu parte'),B('Tu consumo')], ...ls.map(l=>[l.t,[l.d,l.reparto?'se reparte '+l.reparto:''].filter(Boolean).join(' · '),l.total==null?'':l.total,l.parte,l.consumo==null?'':l.consumo+' '+l.unidad]), [B('Total'),'',B(Number(g.total)),B(Number(mio.monto)),'']]}];
+      [B('Glosa'),B('Detalle'),B('Total edificio'),B('Tu parte'),B('Tu consumo')], ...glosasXls(g,mio,B), [B('Total a pagar'),'',B(Number(g.total)),B(Number(mio.monto)),'']]}];
     else hojas=[{name:'Resumen', widths:[34,34,30,16], rows:[[B(c.nombre||'')],[B('Gastos comunes '+mes)],[],['Vencimiento',dmy(g.vence)],['Estado',g.publicado?'Publicado':'Borrador'],['Unidades pagadas',us.filter(u=>u.pagado).length+' de '+us.length],[],
-        [B('Ítem'),B('Detalle'),B('Se reparte'),B('Monto')], ...items.map(it=>[it.categoria,it.descripcion||'',txtReparto(it),Number(it.monto)||0]), [B('Total'),'','',B(Number(g.total))]]},
-      {name:'Prorrateo', widths:[12,26,12,...items.map(()=>16),14,16,12], rows:[[B('Unidad'),B('Propietario'),B('Alícuota %'),...items.map(it=>B(it.categoria)),B('Cargos'),B('Total'),B('Estado')],
-        ...us.map(u=>[String(u.depto),S.unidades[u.depto]?.prop||'',Number(u.alicuota),...items.map((it,i)=>parteDe(u,i)),cargoDe(u),Number(u.monto),u.pagado?'Pagado':'Pendiente']),
-        [B('Total'),'',B(us.reduce((a,u)=>a+Number(u.alicuota),0)),...items.map((it,i)=>B(us.reduce((a,u)=>a+parteDe(u,i),0))),B(us.reduce((a,u)=>a+cargoDe(u),0)),B(us.reduce((a,u)=>a+Number(u.monto),0)),'']]}];
+        [B('Ítem'),B('Detalle'),B('Se reparte'),B('Monto')], ...items.map(it=>[it.categoria+(it.fondo?' (fondo)':''),it.descripcion||'',txtReparto(it),Number(it.monto)||0]), [B('Gasto común'),'','',B(Number(g.total)-totFon)], [B('Fondos'),'','',B(totFon)], [B('Total'),'','',B(Number(g.total))]]},
+      {name:'Prorrateo', widths:[12,26,12,...items.map(()=>16),14,16,14,16,12], rows:[[B('Unidad'),B('Propietario'),B('Alícuota %'),...items.map(it=>B(it.categoria)),B('Cargos'),B('Gasto común'),B('Fondos'),B('Total'),B('Estado')],
+        ...us.map(u=>[String(u.depto),S.unidades[u.depto]?.prop||'',Number(u.alicuota),...items.map((it,i)=>parteDe(u,i)),cargoDe(u),Number(u.monto)-fonDe(u)-cargoDe(u),fonDe(u),Number(u.monto),u.pagado?'Pagado':'Pendiente']),
+        [B('Total'),'',B(us.reduce((a,u)=>a+Number(u.alicuota),0)),...items.map((it,i)=>B(us.reduce((a,u)=>a+parteDe(u,i),0))),B(us.reduce((a,u)=>a+cargoDe(u),0)),B(us.reduce((a,u)=>a+Number(u.monto)-fonDe(u)-cargoDe(u),0)),B(us.reduce((a,u)=>a+fonDe(u),0)),B(us.reduce((a,u)=>a+Number(u.monto),0)),'']]}];
     descargar(new Blob([window.MiniXlsx.build(hojas)],{type:window.MiniXlsx.MIME}), archivo+'.xlsx'); return;
   }
   const logo=await urlFirmada(c.logo).catch(()=>'');
@@ -750,12 +768,11 @@ async function exportGasto(tipo, g, pr, mio){
   const banco=c.datos_bancarios?`<h2>Datos para transferir</h2><div class="pie">${esc(c.datos_bancarios)}</div>`:'';
   imprimir(archivo, mio?
     `${cab}<h1>Aviso de cobro · Gastos comunes ${esc(mes)}</h1><p class="sub">Depto ${esc(mio.depto)} · Alícuota ${Number(mio.alicuota)}% · Vence ${dmy(g.vence)} · ${mio.pagado?'Pagado':'Pendiente de pago'}</p>
-    <table><thead><tr><th>Ítem</th><th class="num">Total edificio</th><th class="num">Tu parte</th></tr></thead><tbody>${ls.map(l=>`<tr><td>${esc(l.t)}${l.d?' <span class="muted">'+esc(l.d)+'</span>':''}${l.consumo!=null?` <span class="muted">· tu consumo ${numCL(l.consumo,3)} ${esc(l.unidad)}</span>`:''}</td><td class="num">${l.total==null?'—':clp(l.total)}</td><td class="num">${clp(l.parte)}</td></tr>`).join('')}
-    <tr class="tot"><td>Total a pagar</td><td class="num">${clp(g.total)}</td><td class="num">${clp(mio.monto)}</td></tr></tbody></table>${banco}`
-  : `${cab}<h1>Gastos comunes ${esc(mes)}</h1><p class="sub">Total ${clp(g.total)} · Vence ${dmy(g.vence)} · ${g.publicado?'Publicado':'Borrador'} · ${us.filter(u=>u.pagado).length} de ${us.length} unidades pagadas</p>
-    <table><thead><tr><th>Ítem</th><th>Detalle</th><th>Se reparte</th><th class="num">Monto</th></tr></thead><tbody>${items.map(it=>`<tr><td>${esc(it.categoria)}</td><td>${esc(it.descripcion||'')}</td><td>${esc(txtReparto(it))}</td><td class="num">${clp(it.monto)}</td></tr>`).join('')}<tr class="tot"><td>Total</td><td></td><td></td><td class="num">${clp(g.total)}</td></tr></tbody></table>
-    <h2>Prorrateo por unidad</h2><table><thead><tr><th>Unidad</th><th>Propietario</th><th class="num">Alícuota</th><th class="num">Cargos</th><th class="num">Monto</th><th>Estado</th></tr></thead><tbody>${us.map(u=>`<tr><td>${esc(u.depto)}</td><td>${esc(S.unidades[u.depto]?.prop||'')}</td><td class="num">${Number(u.alicuota)}%</td><td class="num">${cargoDe(u)?clp(cargoDe(u)):'—'}</td><td class="num">${clp(u.monto)}</td><td>${u.pagado?'Pagado '+dmy(u.pagado_at):'Pendiente'}</td></tr>`).join('')}
-    <tr class="tot"><td>Total</td><td></td><td class="num">${us.reduce((a,u)=>a+Number(u.alicuota),0).toFixed(2)}%</td><td class="num">${clp(us.reduce((a,u)=>a+cargoDe(u),0))}</td><td class="num">${clp(us.reduce((a,u)=>a+Number(u.monto),0))}</td><td></td></tr></tbody></table>${banco}`);
+    ${tablaCobro(g, mio)}${banco}`
+  : `${cab}<h1>Gastos comunes ${esc(mes)}</h1><p class="sub">Total ${clp(g.total)}${totFon?` (gasto común ${clp(Number(g.total)-totFon)} · fondos ${clp(totFon)})`:''} · Vence ${dmy(g.vence)} · ${g.publicado?'Publicado':'Borrador'} · ${us.filter(u=>u.pagado).length} de ${us.length} unidades pagadas</p>
+    <table><thead><tr><th>Ítem</th><th>Detalle</th><th>Se reparte</th><th class="num">Monto</th></tr></thead><tbody>${items.map(it=>`<tr><td>${esc(it.categoria)}</td><td>${esc(it.descripcion||'')}</td><td>${esc(txtReparto(it))}</td><td class="num">${clp(it.monto)}</td></tr>`).join('')}${totFon?`<tr><td>Gasto común</td><td></td><td></td><td class="num">${clp(Number(g.total)-totFon)}</td></tr><tr><td>Fondos</td><td></td><td></td><td class="num">${clp(totFon)}</td></tr>`:''}<tr class="tot"><td>Total</td><td></td><td></td><td class="num">${clp(g.total)}</td></tr></tbody></table>
+    <h2>Prorrateo por unidad</h2><table><thead><tr><th>Unidad</th><th>Propietario</th><th class="num">Alícuota</th><th class="num">Gasto común</th><th class="num">Fondos</th><th class="num">Cargos</th><th class="num">Monto</th><th>Estado</th></tr></thead><tbody>${us.map(u=>`<tr><td>${esc(u.depto)}</td><td>${esc(S.unidades[u.depto]?.prop||'')}</td><td class="num">${Number(u.alicuota)}%</td><td class="num">${clp(Number(u.monto)-fonDe(u)-cargoDe(u))}</td><td class="num">${fonDe(u)?clp(fonDe(u)):'—'}</td><td class="num">${cargoDe(u)?clp(cargoDe(u)):'—'}</td><td class="num">${clp(u.monto)}</td><td>${u.pagado?'Pagado '+dmy(u.pagado_at):'Pendiente'}</td></tr>`).join('')}
+    <tr class="tot"><td>Total</td><td></td><td class="num">${us.reduce((a,u)=>a+Number(u.alicuota),0).toFixed(2)}%</td><td class="num">${clp(us.reduce((a,u)=>a+Number(u.monto)-fonDe(u)-cargoDe(u),0))}</td><td class="num">${clp(us.reduce((a,u)=>a+fonDe(u),0))}</td><td class="num">${clp(us.reduce((a,u)=>a+cargoDe(u),0))}</td><td class="num">${clp(us.reduce((a,u)=>a+Number(u.monto),0))}</td><td></td></tr></tbody></table>${banco}`);
 }
 
 // MULTAS con debido proceso (adaptado del módulo E2 de CactusOne). Cada caso: apertura con evidencia →
@@ -896,7 +913,8 @@ VIEWS.multas = function(param){
 // SEGUROS (adaptado del módulo E4 de CactusOne): pólizas del edificio con avisos de vencimiento y siniestros,
 // y documentos que acredita cada unidad (póliza propia, certificado de dominio), revisados por la administración.
 const TIPO_POLIZA={incendio:'Incendio (colectivo, obligatorio)', responsabilidad_civil:'Responsabilidad civil', accidentes_personal:'Accidentes del personal', robo:'Robo', equipos:'Equipos', otro:'Otra'};
-const TIPO_DOC={poliza_incendio:'Póliza de incendio y sismo', certificado_dominio:'Certificado de dominio', otro:'Otro documento'};
+const TIPO_DOC={poliza_incendio:'Póliza de incendio y sismo', otro_seguro:'Otro seguro de la unidad', certificado_dominio:'Certificado de dominio vigente', cedula:'Cédula de identidad', otro:'Otro documento'};
+const DOC_SEGURO=['poliza_incendio','otro_seguro'], DOC_ANUAL=['certificado_dominio','cedula'];
 const EST_DOC={en_revision:['En revisión','wa'], aceptado:['Aceptado','ok'], rechazado:['Rechazado','er']};
 const EST_SIN={abierto:['Abierto','wa'], en_liquidacion:['En liquidación','in'], pagado:['Pagado','ok'], rechazado:['Rechazado','er'], cerrado:['Cerrado','mu']};
 const diasA=f=>Math.round((new Date(f+'T12:00:00')-new Date(todayStr()+'T12:00:00'))/86400000);
@@ -1122,13 +1140,13 @@ VIEWS.proveedores = function(param){
 };
 
 VIEWS.seguros = function(param){
-  const r=role(), adm=isAdmin(), prop=r==='propietario';
-  if(prop) return segurosUnidad();
-  const TABS={polizas:'Pólizas del edificio', unidades:'Unidades', ...(adm?{ajustes:'Ajustes'}:{})};
-  let tab=TABS[param]?param:'polizas', pols=[], sins=[], docs=[], falt=[];
+  const adm=isAdmin();
+  if(param==='unidades'){ location.replace('#conectada'); return; }   // los seguros de cada unidad están en Comunidad conectada
+  const TABS={polizas:'Pólizas del edificio', ...(adm?{ajustes:'Ajustes'}:{})};
+  let tab=TABS[param]?param:'polizas', pols=[], sins=[], falt=[];
   setMain(`<h1>Seguros</h1><div class="tabs" id="sgTabs">${Object.entries(TABS).map(([k,v])=>`<button data-t="${k}" class="${k===tab?'on':''}">${v}</button>`).join('')}</div><div id="sgBody"><div class="empty">Cargando…</div></div>`);
-  const w=watch(['polizas','siniestros','unidad_documentos','edificios'], async()=>{ const [a,b,c,d]=await Promise.all([q(T('polizas').select('*').order('desde',{ascending:false})), q(T('siniestros').select('*').order('fecha',{ascending:false})), q(T('unidad_documentos').select('*').order('ts',{ascending:false})), q(sb.rpc('polizas_faltantes')).catch(()=>[])]); return {a,b,c,d}; },
-    ({a,b,c,d})=>{ pols=a; sins=b; docs=c; falt=d||[]; if(!$('.modal')) draw(); });
+  const w=watch(['polizas','siniestros','edificios'], async()=>{ const [a,b,d]=await Promise.all([q(T('polizas').select('*').order('desde',{ascending:false})), q(T('siniestros').select('*').order('fecha',{ascending:false})), q(sb.rpc('polizas_faltantes')).catch(()=>[])]); return {a,b,d}; },
+    ({a,b,d})=>{ pols=a; sins=b; falt=d||[]; if(!$('.modal')) draw(); });
   const listo=()=>w.reload(), hoy=todayStr();
   const vigente=t=>pols.filter(p=>p.tipo===t&&p.desde<=hoy).sort((x,y)=>x.desde<y.desde?1:-1)[0];
   const draw=()=>{ const el=$('#sgBody'); if(!el) return;
@@ -1136,17 +1154,9 @@ VIEWS.seguros = function(param){
       el.innerHTML=`${falt.length?`<div class="err" style="margin-bottom:10px">Sin póliza vigente: <b>${falt.map(t=>esc(TIPO_POLIZA[t]||t)).join(', ')}</b>. ${falt.includes('incendio')?'El seguro colectivo contra incendio es obligatorio (Ley 21.442, art. 43). ':''}${adm?'Regístrala con "+ Póliza".':''}</div>`:''}
         ${adm?'<div style="margin-bottom:10px"><button class="btn" id="bPol">+ Póliza</button></div>':''}
         <div class="list">${tipos.map(t=>{ const p=vigente(t), ant=pols.filter(x=>x.tipo===t&&x!==p), ns=p?sins.filter(x=>x.poliza_id===p.id):[];
-          return p?`<div class="item" data-pol="${p.id}"><div class="hd"><b>${esc(TIPO_POLIZA[t]||t)}</b>${pillVence(p.hasta)}</div><div class="meta">${esc(p.aseguradora)} · nº ${esc(p.numero)}${p.corredor?' · corredor '+esc(p.corredor):''} · ${fmtDay(p.desde)} al ${fmtDay(p.hasta)}${p.monto_asegurado?' · asegurado '+numCL(p.monto_asegurado,2)+' '+p.moneda:''}${p.prima?' · prima '+numCL(p.prima,2)+' '+p.prima_moneda:''}${t==='incendio'?(p.cubre_unidades?' · cubre también las unidades':' · solo bienes comunes: cada unidad acredita su póliza'):''}${ns.length?' · '+ns.length+(ns.length===1?' siniestro':' siniestros'):''}${ant.length?' · '+ant.length+' anterior(es)':''}</div></div>`
+          return p?`<div class="item" data-pol="${p.id}"><div class="hd"><b>${esc(TIPO_POLIZA[t]||t)}</b>${pillVence(p.hasta)}</div><div class="meta">${esc(p.aseguradora)} · nº ${esc(p.numero)}${p.corredor?' · corredor '+esc(p.corredor):''} · ${fmtDay(p.desde)} al ${fmtDay(p.hasta)}${p.monto_asegurado?' · asegurado '+numCL(p.monto_asegurado,2)+' '+p.moneda:''}${p.prima?' · prima '+numCL(p.prima,2)+' '+p.prima_moneda:''}${t==='incendio'?(p.cubre_unidades?' · cubre también las unidades':' · solo bienes comunes: cada unidad sube su póliza en Comunidad conectada'):''}${ns.length?' · '+ns.length+(ns.length===1?' siniestro':' siniestros'):''}${ant.length?' · '+ant.length+' anterior(es)':''}</div></div>`
             :`<div class="item static"><div class="hd"><b>${esc(TIPO_POLIZA[t]||t)}</b><span class="pill er">Sin póliza vigente</span></div></div>`; }).join('')}</div>
         <p class="small muted">Se avisa a la administración y al comité a los 60, 30 y 15 días del vencimiento y cada día de la última semana.</p>`; }
-    else if(tab==='unidades'){ const inc=vigente('incendio'), us=Object.keys(S.unidades).sort(porNum), ultimo=(d,t)=>docs.filter(x=>x.depto===d&&x.tipo===t).sort((a,b)=>a.ts<b.ts?1:-1)[0];
-      const okInc=us.filter(d=>{ const x=docs.find(y=>y.depto===d&&y.tipo==='poliza_incendio'&&y.estado==='aceptado'&&(!y.vence||y.vence>=hoy)); return !!x; }).length, rev=docs.filter(x=>x.estado==='en_revision');
-      el.innerHTML=`${inc?.cubre_unidades?'<div class="info" style="margin-bottom:10px">La póliza colectiva de incendio cubre también las unidades: acreditar una póliza propia es opcional.</div>':''}
-        <div class="kpi"><div class="k"><b>${us.length?Math.round(okInc/us.length*100):0}%</b><span>Unidades con póliza de incendio vigente acreditada (${okInc} de ${us.length})</span></div><div class="k"><b>${rev.length}</b><span>Documentos por revisar</span></div></div>
-        ${rev.length?`<h2>Por revisar</h2><div class="list">${rev.map(x=>`<div class="item static"><div class="hd"><b>Depto ${esc(x.depto)} · ${esc(TIPO_DOC[x.tipo])}</b><a class="btn sec sm" data-f="${esc(x.archivo)}" target="_blank" rel="noopener">Ver archivo</a></div><div class="meta">${fmtDate(x.ts)} · ${esc(userName(x.subido_por))}${x.vence?' · vence '+fmtDay(x.vence):''}${x.descripcion?' · '+esc(x.descripcion):''}</div>${adm?`<div class="row acc"><button class="btn ok sm" data-acep="${x.id}">Aceptar</button><button class="btn sec sm" data-rech="${x.id}">Rechazar</button></div>`:''}</div>`).join('')}</div>`:''}
-        <h2>Por unidad</h2><div class="card" style="overflow:auto"><table><thead><tr><th>Unidad</th><th>Propietario</th><th>Póliza de incendio</th><th>Certificado de dominio</th></tr></thead><tbody>${us.map(d=>{ const p=ultimo(d,'poliza_incendio'), c=ultimo(d,'certificado_dominio'), cel=x=>x?`${pillOf(EST_DOC,x.estado)}${x.vence&&x.estado==='aceptado'?' '+pillVence(x.vence):''} <a href="#" data-f="${esc(x.archivo)}" target="_blank" rel="noopener" class="small">ver</a>`:'<span class="muted small">—</span>';
-          return `<tr><td><b>${esc(d)}</b></td><td class="small">${esc(S.unidades[d]?.prop||'')}</td><td>${cel(p)}</td><td>${cel(c)}</td></tr>`; }).join('')}</tbody></table></div>
-        <p class="small muted">Los propietarios suben sus documentos desde Seguros en su cuenta. Se les avisa 30 días antes de que venza su póliza.</p>`; }
     else { const ob=S.cfg?.seguros_obligatorios||['incendio'];
       el.innerHTML=`<div class="card"><h3>Pólizas que el edificio debe mantener vigentes</h3><form id="fOb">${Object.entries(TIPO_POLIZA).map(([k,v])=>`<label class="sw"><input type="checkbox" name="${k}" ${ob.includes(k)?'checked':''} ${k==='incendio'?'disabled':''}> ${esc(v)}</label>`).join('')}<button class="btn sec sm" style="margin-top:10px">Guardar</button></form><p class="small muted">Si falta una póliza vigente de estos tipos, aparece una alerta roja en el inicio de administración y comité. La de incendio es obligatoria por ley.</p></div>`; }
     firmarPendientes?.(); };
@@ -1179,22 +1189,118 @@ VIEWS.seguros = function(param){
   $('#sgTabs').addEventListener('click',e=>{ const b=e.target.closest('button'); if(!b) return; $$('#sgTabs button').forEach(x=>x.classList.remove('on')); b.classList.add('on'); tab=b.dataset.t; draw(); });
   $('#sgBody').addEventListener('click', async e=>{ const t=x=>e.target.closest(x); let b;
     if(t('#bPol')) formPoliza();
-    else if(b=t('[data-pol]')) detallePoliza(pols.find(x=>x.id===b.dataset.pol));
-    else if(b=t('[data-acep]')){ try{ await q(T('unidad_documentos').update({estado:'aceptado'}).eq('id',b.dataset.acep)); toast('Documento aceptado'); listo(); }catch(err){ toast(errMsg(err)); } }
-    else if(b=t('[data-rech]')){ const mo=await askText('Motivo del rechazo (lo recibe el propietario)'); if(!mo) return; try{ await q(T('unidad_documentos').update({estado:'rechazado', motivo:mo.trim()}).eq('id',b.dataset.rech)); toast('Documento rechazado'); listo(); }catch(err){ toast(errMsg(err)); } } });
+    else if(b=t('[data-pol]')) detallePoliza(pols.find(x=>x.id===b.dataset.pol)); });
   $('#sgBody').addEventListener('submit', async e=>{ e.preventDefault(); if(e.target.id!=='fOb') return; const d=formData(e.target); const arr=['incendio', ...Object.keys(TIPO_POLIZA).filter(k=>k!=='incendio'&&d[k])];
     try{ await q(T('edificios').update({seguros_obligatorios:arr}).eq('id',S.cfg.id)); S.cfg.seguros_obligatorios=arr; toast('Guardado'); listo(); }catch(err){ toast(errMsg(err)); } });
 };
-function segurosUnidad(){
-  const dep=myDepto();
-  setMain(`<h1>Seguros</h1><div class="card"><h3>Documentos de tu unidad (Depto ${esc(dep)})</h3><p class="small muted">Sube la póliza de incendio y sismo de tu unidad, el certificado de dominio u otros que pida la administración. La administración los revisa y te avisaremos 30 días antes de que venza tu póliza.</p>
-    <form id="fUd"><div class="row"><label class="f grow"><span>Documento</span><select name="tipo">${Object.entries(TIPO_DOC).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('')}</select></label><label class="f grow"><span>Vigente hasta</span><input type="date" name="vence"></label></div>
-    <label class="f"><span>Detalle (opcional)</span><input type="text" name="descripcion" placeholder="Aseguradora y número de póliza"></label><label class="f"><span>Archivo (PDF o foto)</span><input type="file" name="archivo" accept="application/pdf,image/*" required></label><button class="btn">Subir documento</button></form></div>
-    <div id="udList" class="list"></div>`);
-  watch('unidad_documentos', ()=>q(T('unidad_documentos').select('*').order('ts',{ascending:false})), rows=>{ const el=$('#udList'); if(!el) return;
-    el.innerHTML=rows.map(x=>`<div class="item static"><div class="hd"><b>${esc(TIPO_DOC[x.tipo])}</b><span class="row" style="gap:4px">${pillOf(EST_DOC,x.estado)}${x.vence&&x.estado==='aceptado'?pillVence(x.vence):''}</span></div><div class="meta">Subido ${fmtDate(x.ts)}${x.vence?' · vence '+fmtDay(x.vence):''}${x.descripcion?' · '+esc(x.descripcion):''}${x.motivo?' · <b>'+esc(x.motivo)+'</b>':''} · <a href="#" data-f="${esc(x.archivo)}" target="_blank" rel="noopener">ver</a></div></div>`).join('')||'<div class="empty">Aún no has subido documentos</div>'; firmarPendientes?.(); });
-  $('#fUd').addEventListener('submit', async e=>{ e.preventDefault(); const b=$('button',e.target); busy(b,true); const d=formData(e.target);
-    try{ const archivo=await uploadFile($('[name=archivo]',e.target).files[0],'seguros'); await q(T('unidad_documentos').insert({depto:dep, tipo:d.tipo, vence:d.vence||null, descripcion:d.descripcion.trim(), archivo})); e.target.reset(); toast('Documento enviado: la administración lo revisará'); }catch(err){ toast('Error: '+errMsg(err)); } busy(b,false); });
+// COMUNIDAD CONECTADA: los documentos de cada unidad. Seguros individuales (póliza de incendio y sismo, otros),
+// certificado de dominio vigente y cédula de identidad de cada copropietario, una vez al año. Los sube el
+// propietario (quedan en revisión) o la administración (quedan aceptados). La base de datos impide que el
+// comité u otra unidad vean las cédulas.
+const anioDoc=x=>new Date(x.ts).getFullYear();
+const docsAnio=(docs, depto, anio=new Date().getFullYear())=>docs.filter(x=>x.depto===depto&&DOC_ANUAL.includes(x.tipo)&&x.estado!=='rechazado'&&anioDoc(x)===anio);
+const coprops=(ps, depto)=>ps.filter(p=>p.depto===depto&&p.relacion==='copropietario'&&['vigente','pendiente'].includes(p.estado)&&!p.hasta);
+const pillsDoc=x=>`${pillOf(EST_DOC,x.estado)}${x.vence&&x.estado==='aceptado'&&DOC_SEGURO.includes(x.tipo)?' '+pillVence(x.vence):''}`;
+const celDoc=x=>x?`${pillsDoc(x)} <a href="#" data-f="${esc(x.archivo)}" target="_blank" rel="noopener" class="small">ver</a>`:'<span class="muted small">—</span>';
+function filaDoc(x, ps=[], {revisar=false, unidad=false}={}){ const per=x.persona_id&&ps.find(p=>p.id===x.persona_id);
+  const meta=[x.aseguradora&&esc(x.aseguradora)+(x.numero?' nº '+esc(x.numero):''), x.cobertura&&esc(x.cobertura), x.vence&&'vigente hasta '+fmtDay(x.vence), x.descripcion&&esc(x.descripcion), 'subido el '+fmtDate(x.ts), x.motivo&&'<b>'+esc(x.motivo)+'</b>'].filter(Boolean).join(' · ');
+  return `<div class="item static"><div class="hd"><b>${unidad?'Depto '+esc(x.depto)+' · ':''}${esc(TIPO_DOC[x.tipo]||x.tipo)}${per?' · '+esc(per.nombre):''}</b><span class="row" style="gap:4px">${pillsDoc(x)}</span></div>
+    <div class="meta">${meta} · <a href="#" data-f="${esc(x.archivo)}" target="_blank" rel="noopener">ver</a></div>
+    ${revisar&&x.estado==='en_revision'?`<div class="row acc"><button class="btn ok sm" data-acep="${x.id}">Aceptar</button><button class="btn sec sm" data-rech="${x.id}">Rechazar</button></div>`:''}</div>`; }
+// Documentos del año de una unidad: certificado de dominio y una cédula por copropietario vigente
+function bloqueDocsAnio(depto, docs, ps, {subir=false, cedulas=true}={}){ const y=new Date().getFullYear(), da=docsAnio(docs,depto,y), dom=da.find(x=>x.tipo==='certificado_dominio'), cps=coprops(ps,depto);
+  const fila=(t,x,btn)=>`<tr><td>${t}</td><td>${celDoc(x)}</td><td style="text-align:right">${btn||''}</td></tr>`;
+  const boton=(x,tipo,per='')=>subir?`<button class="btn sec sm" data-subir="${tipo}" data-depto="${esc(depto)}" data-per="${esc(per)}">${x?'Reemplazar':'Subir'}</button>`:'';
+  return `<div style="overflow:auto"><table><thead><tr><th>Documento ${y}</th><th>Estado</th><th></th></tr></thead><tbody>${fila('Certificado de dominio vigente', dom, boton(dom,'certificado_dominio'))}
+    ${cedulas?(cps.map(p=>{ const c=da.find(x=>x.tipo==='cedula'&&x.persona_id===p.id); return fila('Cédula de identidad de '+esc(p.nombre), c, boton(c,'cedula',p.id)); }).join('')
+      ||'<tr><td colspan="3" class="muted small">La unidad no tiene copropietarios en el Registro: agrégalos ahí para poder subir su cédula.</td></tr>'):''}</tbody></table></div>`; }
+async function formDocUnidad({depto='', tipo='', tipos:lista=null, persona='', ps=null, listo}={}){
+  const adm=isAdmin(); if(!depto&&!adm) depto=myDepto();
+  if(!ps) ps=await q(T('registro_personas').select('id,depto,nombre,relacion,estado,hasta')).catch(()=>[]);
+  const tipos=tipo?[tipo]:(lista||Object.keys(TIPO_DOC));
+  const m=modal(`<h3>${tipo?esc(TIPO_DOC[tipo]):lista?'Seguro de la unidad':'Cargar documento'}${depto?' · Depto '+esc(depto):''}</h3><form id="fDu">
+    ${depto?'':`<label class="f"><span>Unidad</span><select name="depto" required><option value="">Elige la unidad</option>${Object.keys(S.unidades).sort(porNum).map(d=>`<option>${esc(d)}</option>`).join('')}</select></label>`}
+    <label class="f" ${tipos.length===1?'style="display:none"':''}><span>Documento</span><select name="tipo">${tipos.map(k=>`<option value="${k}">${esc(TIPO_DOC[k])}</option>`).join('')}</select></label>
+    <label class="f" data-k="per"><span>Copropietario</span><select name="persona_id"></select></label>
+    <div data-k="seg"><div class="row"><label class="f grow"><span>Aseguradora</span><input type="text" name="aseguradora"></label><label class="f grow"><span>Número de póliza</span><input type="text" name="numero"></label></div>
+      <div class="row"><label class="f grow"><span>Coberturas</span><input type="text" name="cobertura" placeholder="Incendio, sismo, contenido…"></label><label class="f grow"><span>Vigente hasta</span><input type="date" name="vence"></label></div></div>
+    <label class="f"><span>Detalle (opcional)</span><input type="text" name="descripcion"></label>
+    <label class="f"><span data-k="arch">Archivo (PDF o foto)</span><input type="file" name="archivo" accept="application/pdf,image/*" required></label>
+    <p class="small muted">${adm?'Queda aceptado de inmediato.':'La administración lo revisa y te avisa.'}</p><button class="btn full">Guardar</button></form>`);
+  const vis=()=>{ const t=$('[name=tipo]',m).value, d=depto||$('[name=depto]',m)?.value||'', sel=$('[name=persona_id]',m), prev=sel.value||persona;
+    $('[data-k=seg]',m).style.display=DOC_SEGURO.includes(t)?'':'none'; $('[data-k=per]',m).style.display=t==='cedula'?'':'none';
+    $('[name=vence]',m).required=t==='poliza_incendio'; $('[name=archivo]',m).multiple=t==='cedula';
+    $('[data-k=arch]',m).textContent=t==='cedula'?'Foto de la cédula por ambos lados (una o dos fotos, o un PDF)':'Archivo (PDF o foto)';
+    const cps=coprops(ps,d); sel.innerHTML=cps.map(p=>`<option value="${p.id}" ${p.id===prev?'selected':''}>${esc(p.nombre)}</option>`).join('')||'<option value="">Sin copropietarios en el Registro</option>'; };
+  $('[name=tipo]',m).addEventListener('change',vis); $('[name=depto]',m)?.addEventListener('change',vis); vis();
+  $('#fDu',m).addEventListener('submit', async e=>{ e.preventDefault(); const b=$('button.full',e.target), d=formData(e.target), dep=depto||d.depto;
+    if(d.tipo==='cedula'&&!d.persona_id) return toast('Primero agrega al copropietario en el Registro');
+    busy(b,true);
+    try{ const files=Array.from($('[name=archivo]',m).files).slice(0,2);
+      for(const f of files){ const archivo=f.type.startsWith('image/')?await uploadImage(f,'conectada').catch(()=>uploadFile(f,'conectada')):await uploadFile(f,'conectada');
+        await q(T('unidad_documentos').insert({depto:dep, tipo:d.tipo, persona_id:d.tipo==='cedula'?d.persona_id:null, aseguradora:d.aseguradora.trim(), numero:d.numero.trim(), cobertura:d.cobertura.trim(),
+          vence:DOC_SEGURO.includes(d.tipo)&&d.vence?d.vence:null, descripcion:d.descripcion.trim(), archivo, ...(adm?{estado:'aceptado'}:{})})); }
+      closeModal(); toast(adm?'Documento guardado':'Documento enviado: la administración lo revisará'); listo?.(); }catch(err){ toast('Error: '+errMsg(err)); busy(b,false); } }); }
+// Aceptar o rechazar un documento (administración); true si el clic era para eso
+async function revisarDoc(e, listo){ const b=e.target.closest('[data-acep],[data-rech]'); if(!b) return false;
+  try{ if(b.dataset.acep){ await q(T('unidad_documentos').update({estado:'aceptado'}).eq('id',b.dataset.acep)); toast('Documento aceptado'); }
+    else { const mo=await askText('Motivo del rechazo (lo recibe el propietario)'); if(!mo) return true; await q(T('unidad_documentos').update({estado:'rechazado', motivo:mo.trim()}).eq('id',b.dataset.rech)); toast('Documento rechazado'); }
+    if(b.closest('.modal')) closeModal(); listo?.(); }catch(err){ toast(errMsg(err)); } return true; }
+// Clic en "Subir"/"Reemplazar" de un bloque de documentos del año
+function subirDocAnio(e, ps, listo){ const b=e.target.closest('[data-subir]'); if(!b) return false; formDocUnidad({depto:b.dataset.depto, tipo:b.dataset.subir, persona:b.dataset.per, ps, listo}); return true; }
+const qDocs=()=>q(T('unidad_documentos').select('*').order('ts',{ascending:false}));
+const qPersonas=()=>q(T('registro_personas').select('id,depto,nombre,relacion,estado,hasta')).catch(()=>[]);
+
+VIEWS.conectada = function(param){
+  const r=role(), adm=isAdmin();
+  if(r==='propietario') return conectadaUnidad();
+  const TABS={unidades:'Unidades', revisar:'Por revisar'};
+  let tab=TABS[param]?param:'unidades', docs=[], ps=[], pols=[];
+  setMain(`<h1>Comunidad conectada</h1><p class="small muted">Los documentos de cada unidad: sus seguros, el certificado de dominio vigente y la cédula de identidad de cada copropietario (una vez al año). ${adm?'Lo que suben los propietarios queda en revisión; lo que cargas tú queda aceptado.':'Las cédulas las ve solo la administración.'}</p>
+    ${adm?'<div style="margin-bottom:10px"><button class="btn" id="bDocU">+ Cargar documento</button></div>':''}<div class="tabs" id="ccTabs">${Object.entries(TABS).map(([k,v])=>`<button data-t="${k}" class="${k===tab?'on':''}">${v}</button>`).join('')}</div><div id="ccBody"><div class="empty">Cargando…</div></div>`);
+  const w=watch(['unidad_documentos','registro_personas','polizas','unidades'], async()=>{ const [a,b,c]=await Promise.all([qDocs(), qPersonas(), q(T('polizas').select('tipo,desde,hasta,cubre_unidades')).catch(()=>[])]); return {a,b,c}; },
+    ({a,b,c})=>{ docs=a; ps=b; pols=c; if(!$('.modal')) draw(); });
+  const listo=()=>w.reload(), hoy=todayStr(), y=new Date().getFullYear();
+  const vigente=(d,t)=>docs.find(x=>x.depto===d&&x.tipo===t&&x.estado==='aceptado'&&(!x.vence||x.vence>=hoy));
+  const ultimo=(d,t)=>docs.find(x=>x.depto===d&&x.tipo===t);
+  const draw=()=>{ const el=$('#ccBody'); if(!el) return; const us=Object.keys(S.unidades).sort(porNum), rev=docs.filter(x=>x.estado==='en_revision');
+    $$('#ccTabs button').forEach(b=>{ if(b.dataset.t==='revisar') b.textContent='Por revisar'+(rev.length?` (${rev.length})`:''); });
+    if(tab==='revisar'){ el.innerHTML=`<div class="list">${rev.map(x=>filaDoc(x, ps, {revisar:adm, unidad:true})).join('')||'<div class="empty">No hay documentos por revisar</div>'}</div>`; firmarPendientes?.(); return; }
+    const inc=pols.filter(p=>p.tipo==='incendio'&&p.desde<=hoy&&p.hasta>=hoy).sort((a,b)=>a.desde<b.desde?1:-1)[0];
+    const okInc=us.filter(d=>vigente(d,'poliza_incendio')).length, okDom=us.filter(d=>docsAnio(docs,d,y).some(x=>x.tipo==='certificado_dominio')).length;
+    const cedOk=d=>{ const cps=coprops(ps,d), da=docsAnio(docs,d,y); return [cps.filter(p=>da.some(x=>x.tipo==='cedula'&&x.persona_id===p.id)).length, cps.length]; };
+    const okCed=us.filter(d=>{ const [a,b]=cedOk(d); return b>0&&a===b; }).length;
+    el.innerHTML=`${inc?.cubre_unidades?'<div class="info" style="margin-bottom:10px">La póliza colectiva de incendio del edificio cubre también las unidades: una póliza propia es opcional.</div>':''}
+      <div class="kpi"><div class="k"><b>${okInc} de ${us.length}</b><span>Unidades con póliza de incendio vigente</span></div><div class="k"><b>${okDom} de ${us.length}</b><span>Certificados de dominio ${y}</span></div>${adm?`<div class="k"><b>${okCed} de ${us.length}</b><span>Unidades con todas las cédulas ${y}</span></div>`:''}<div class="k"><b>${rev.length}</b><span>Por revisar</span></div></div>
+      <div class="card" style="overflow:auto"><table><thead><tr><th>Unidad</th><th>Propietario</th><th>Póliza de incendio</th><th>Otros seguros</th><th>Dominio ${y}</th>${adm?`<th>Cédulas ${y}</th>`:''}</tr></thead><tbody>${us.map(d=>{ const otros=docs.filter(x=>x.depto===d&&x.tipo==='otro_seguro'&&x.estado==='aceptado'&&(!x.vence||x.vence>=hoy)).length, [ca,cb]=cedOk(d), dom=docsAnio(docs,d,y).find(x=>x.tipo==='certificado_dominio');
+        return `<tr data-ud="${esc(d)}" style="cursor:pointer"><td><b>${esc(d)}</b></td><td class="small">${esc(S.unidades[d]?.prop||'')}</td><td>${celDoc(ultimo(d,'poliza_incendio'))}</td><td class="small">${otros||'—'}</td><td>${celDoc(dom)}</td>${adm?`<td>${cb?`<span class="pill ${ca===cb?'ok':'wa'}">${ca} de ${cb}</span>`:'<span class="muted small">—</span>'}</td>`:''}</tr>`; }).join('')}</tbody></table></div>
+      <p class="small muted">Toca una unidad para ver todos sus documentos. Se avisa al propietario 30 días antes de que venza su póliza.</p>`;
+    firmarPendientes?.(); };
+  const unidad=d=>{ const seg=docs.filter(x=>x.depto===d&&(DOC_SEGURO.includes(x.tipo)||x.tipo==='otro')), hist=docs.filter(x=>x.depto===d&&DOC_ANUAL.includes(x.tipo));
+    const m=modal(`<h3>Depto ${esc(d)}</h3><p class="small muted">${S.unidades[d]?.prop?'Propietario: '+esc(S.unidades[d].prop):''}</p>
+      <h2>Seguros</h2><div class="list">${seg.map(x=>filaDoc(x, ps, {revisar:adm})).join('')||'<div class="empty">Sin seguros registrados</div>'}</div>${adm?'<div style="margin-top:8px"><button class="btn sec sm" id="udSeg">+ Seguro</button></div>':''}
+      <h2>Documentos del año</h2>${bloqueDocsAnio(d, docs, ps, {subir:adm, cedulas:adm})}
+      ${hist.length?`<h2>Historial</h2><div class="list">${hist.map(x=>filaDoc(x, ps, {revisar:adm})).join('')}</div>`:''}
+      <div class="center" style="margin-top:12px"><button class="btn sec" data-close>Cerrar</button></div>`);
+    firmarPendientes?.();
+    $('#udSeg',m)?.addEventListener('click',()=>formDocUnidad({depto:d, tipos:[...DOC_SEGURO,'otro'], ps, listo}));
+    m.addEventListener('click', async e=>{ if(subirDocAnio(e, ps, listo)) return; await revisarDoc(e, listo); }); };
+  $('#bDocU')?.addEventListener('click',()=>formDocUnidad({ps, listo}));
+  $('#ccTabs').addEventListener('click',e=>{ const b=e.target.closest('[data-t]'); if(!b) return; tab=b.dataset.t; $$('#ccTabs button').forEach(x=>x.classList.toggle('on',x===b)); history.replaceState(null,'','#conectada--'+tab); draw(); });
+  $('#ccBody').addEventListener('click', async e=>{ if(e.target.closest('a[data-f]')) return; if(await revisarDoc(e, listo)) return; const row=e.target.closest('[data-ud]'); if(row) unidad(row.dataset.ud); });
+};
+function conectadaUnidad(){
+  const dep=myDepto(); let docs=[], ps=[];
+  setMain(`<h1>Comunidad conectada</h1><p class="small muted">Depto ${esc(dep)}. Mantén al día los documentos de tu unidad; la administración los revisa.</p><div id="ccBody"><div class="empty">Cargando…</div></div>`);
+  const w=watch(['unidad_documentos','registro_personas'], async()=>{ const [a,b]=await Promise.all([qDocs(), qPersonas()]); return {a,b}; }, ({a,b})=>{ docs=a.filter(x=>x.depto===dep); ps=b; if(!$('.modal')) draw(); });
+  const listo=()=>w.reload(), y=new Date().getFullYear();
+  const draw=()=>{ const el=$('#ccBody'); if(!el) return; const seg=docs.filter(x=>DOC_SEGURO.includes(x.tipo)||x.tipo==='otro'), hist=docs.filter(x=>DOC_ANUAL.includes(x.tipo));
+    el.innerHTML=`<div class="card"><h3>Seguros de tu unidad</h3><p class="small muted">Tu póliza de incendio y sismo y otros seguros de la unidad. Te avisaremos 30 días antes de que venzan.</p><button class="btn sec" id="ccSeg">+ Subir seguro</button></div>
+      <div class="list">${seg.map(x=>filaDoc(x, ps)).join('')||'<div class="empty">Aún no has subido seguros</div>'}</div>
+      <div class="card" style="margin-top:12px"><h3>Documentos del año ${y}</h3><p class="small muted">Cada año, comparte un certificado de dominio vigente de la unidad y una foto de la cédula de identidad, por ambos lados, de cada copropietario.</p>${bloqueDocsAnio(dep, docs, ps, {subir:true})}</div>
+      ${hist.length?`<h2>Historial</h2><div class="list">${hist.map(x=>filaDoc(x, ps)).join('')}</div>`:''}`;
+    firmarPendientes?.(); };
+  $('#ccBody').addEventListener('click', e=>{ if(e.target.id==='ccSeg') return formDocUnidad({depto:dep, tipos:[...DOC_SEGURO,'otro'], ps, listo}); subirDocAnio(e, ps, listo); });
 }
 
 // SUSPENSIÓN DE LUZ por morosidad (adaptado del módulo E3 de CactusOne). La app detecta y prepara, nunca corta
@@ -1271,7 +1377,7 @@ function formPersonaRegistro(depto, listo, adm){
     <label class="sw"><input type="checkbox" name="permanente" checked> Ocupante permanente (30 días o más)</label>
     <label class="f" data-k="arr"><span>Arriendo vigente hasta</span><input type="date" name="arriendo_hasta"></label>
     <div data-k="pj"><label class="sw"><input type="checkbox" name="persona_juridica"> Es una persona jurídica (empresa)</label><label class="f"><span>Representante legal</span><input type="text" name="representante"></label></div>
-    <p class="small muted">${adm?'Queda vigente de inmediato.':'La administración lo revisa antes de incorporarlo al registro.'} El RUT se valida y no se guarda copia de la cédula.</p><button class="btn full">${adm?'Agregar':'Informar'}</button></form>`);
+    <p class="small muted">${adm?'Queda vigente de inmediato.':'La administración lo revisa antes de incorporarlo al registro.'} El RUT se valida. La foto de la cédula se sube después, en los documentos del año.</p><button class="btn full">${adm?'Agregar':'Informar'}</button></form>`);
   const vis=()=>{ const r=$('[name=relacion]',m).value; $('[data-k=arr]',m).style.display=r==='arrendatario'?'':'none'; $('[data-k=pj]',m).style.display=r==='copropietario'?'':'none'; $('[data-k=menor]',m).style.display=r==='ocupante'?'':'none'; };
   $('[name=relacion]',m).addEventListener('change',vis); vis();
   $('#fRp',m).addEventListener('submit', async e=>{ e.preventDefault(); const d=formData(e.target); const o={depto, relacion:d.relacion, nombre:d.nombre.trim(), rut:d.menor?null:(d.rut.trim()||null), menor:d.relacion==='ocupante'&&!!d.menor, correo:d.correo.trim(), domicilio:d.domicilio.trim(), permanente:!!d.permanente, arriendo_hasta:d.relacion==='arrendatario'?(d.arriendo_hasta||null):null, persona_juridica:d.relacion==='copropietario'&&!!d.persona_juridica, representante:d.representante.trim()};
@@ -1281,28 +1387,33 @@ const filaRegistro=(p,acc='')=>`<div class="item static"><div class="hd"><b>${es
 VIEWS.registro = function(){
   const r=role(), adm=isAdmin(), staff=['comite','admin'].includes(r);
   if(!staff) return registroUnidad();
-  let est=[], ps=[];
+  let est=[], ps=[], docs=[];
   setMain(`<h1>Registro de copropietarios</h1><p class="small muted">Registro de Copropietarios, Arrendatarios y demás Ocupantes que exige la Ley 21.442 (Decreto 7, arts. 5 a 7). Es reservado: lo ven la administración y el comité, y cada unidad lo suyo. El correo registrado es el domicilio para citaciones y notificaciones.</p>
     ${adm?'<div class="row wrap" style="margin-bottom:10px;gap:6px"><button class="btn" id="bReq">Requerir actualización anual</button><button class="btn sec" id="bRegX">Excel</button></div>':'<div style="margin-bottom:10px"><button class="btn sec" id="bRegX">Excel</button></div>'}<div id="rgBody"><div class="empty">Cargando…</div></div>`);
-  const w=watch(['registro_personas','registro_confirmaciones','unidades'], async()=>{ const [a,b]=await Promise.all([q(sb.rpc('registro_estado')), q(T('registro_personas').select('*').order('ts'))]); return {a,b}; }, ({a,b})=>{ est=a; ps=b; if(!$('.modal')) draw(); });
+  const w=watch(['registro_personas','registro_confirmaciones','unidades','unidad_documentos'], async()=>{ const [a,b,c]=await Promise.all([q(sb.rpc('registro_estado')), q(T('registro_personas').select('*').order('ts')), q(T('unidad_documentos').select('*').in('tipo',DOC_ANUAL).order('ts',{ascending:false})).catch(()=>[])]); return {a,b,c}; }, ({a,b,c})=>{ est=a; ps=b; docs=c; if(!$('.modal')) draw(); });
   const listo=()=>w.reload();
-  const draw=()=>{ const el=$('#rgBody'); if(!el) return; const conf=est.filter(x=>x.confirmado).length, falt=est.filter(x=>x.faltantes.length).length, pend=ps.filter(p=>p.estado==='pendiente'||(p.baja_solicitada&&!p.hasta));
+  const draw=()=>{ const el=$('#rgBody'); if(!el) return; const conf=est.filter(x=>x.confirmado).length, falt=est.filter(x=>x.faltantes.length).length, pend=ps.filter(p=>p.estado==='pendiente'||(p.baja_solicitada&&!p.hasta)), drev=docs.filter(x=>x.estado==='en_revision');
     const vig=(d,rel)=>ps.filter(p=>p.depto===d&&p.relacion===rel&&p.estado==='vigente'&&!p.hasta);
-    el.innerHTML=`<div class="kpi"><div class="k"><b>${conf} de ${est.length}</b><span>Unidades que confirmaron en ${new Date().getFullYear()}</span></div><div class="k"><b style="color:${falt?'var(--er)':'inherit'}">${falt}</b><span>Unidades con datos faltantes</span></div><div class="k"><b>${pend.length}</b><span>Cambios por revisar</span></div></div>
+    el.innerHTML=`<div class="kpi"><div class="k"><b>${conf} de ${est.length}</b><span>Unidades que confirmaron en ${new Date().getFullYear()}</span></div><div class="k"><b style="color:${falt?'var(--er)':'inherit'}">${falt}</b><span>Unidades con datos faltantes</span></div><div class="k"><b>${pend.length+drev.length}</b><span>Cambios y documentos por revisar</span></div></div>
       ${S.cfg?.registro?.requerido?`<p class="small muted">Último requerimiento anual: ${fmtDay(S.cfg.registro.requerido)}.</p>`:''}
       ${pend.length?`<h2>Por revisar</h2><div class="list">${pend.map(p=>filaRegistro({...p, nombre:'Depto '+p.depto+' · '+p.nombre}, adm?(p.estado==='pendiente'?`<button class="btn ok sm" data-ap="${p.id}">Incorporar</button><button class="btn sec sm" data-re="${p.id}">Rechazar</button>`:`<button class="btn sm" data-baja="${p.id}">Aplicar la baja</button>`):'')).join('')}</div>`:''}
+      ${drev.length?`<h2>Documentos por revisar</h2><div class="list">${drev.map(x=>filaDoc(x, ps, {revisar:adm, unidad:true})).join('')}</div>`:''}
       <h2>Unidades</h2><div class="card" style="overflow:auto"><table><thead><tr><th>Unidad</th><th>Copropietarios</th><th>Arrendatarios y ocupantes</th><th>Confirmado</th><th>Revisar</th></tr></thead><tbody>${est.map(x=>`<tr data-ud="${esc(x.depto)}" style="cursor:pointer"><td><b>${esc(x.depto)}</b></td><td class="small">${vig(x.depto,'copropietario').map(p=>esc(p.nombre)).join(', ')||'—'}</td><td class="small">${vig(x.depto,'arrendatario').length+vig(x.depto,'ocupante').length||'—'}${S.unidades[x.depto]?.arrendatario_representa===false?' · <span class="muted">arrendatario no representa</span>':''}</td><td>${x.confirmado?'<span class="pill ok">✓</span>':'<span class="pill mu">No</span>'}</td><td>${x.faltantes.map(f=>`<span class="pill er">${esc(f)}</span>`).join(' ')}${x.pendientes?` <span class="pill wa">${x.pendientes} por revisar</span>`:''}</td></tr>`).join('')}</tbody></table></div>`; };
   const unidad=d=>{ const lst=ps.filter(p=>p.depto===d).sort((a,b)=>(a.hasta?1:0)-(b.hasta?1:0)||a.relacion.localeCompare(b.relacion));
     const m=modal(`<h3>Registro · Depto ${esc(d)}</h3><p class="small muted">${S.unidades[d]?.arrendatario_representa===false?'El copropietario declaró que el arrendatario u ocupante <b>no</b> lo representa en asambleas.':'Si el copropietario no asiste ni da poder, lo representa el arrendatario u ocupante (Ley 21.442, art. 5).'}</p>
       <div class="list">${lst.map(p=>filaRegistro(p, adm&&p.estado==='vigente'&&!p.hasta?`<button class="btn sec sm" data-fin="${p.id}">Terminar relación</button>`:'')).join('')||'<div class="empty">Sin personas registradas</div>'}</div>
+      <h2>Documentos del año</h2>${bloqueDocsAnio(d, docs, ps, {subir:adm, cedulas:adm})}
+      ${docs.some(x=>x.depto===d&&x.estado==='en_revision')?`<div class="list" style="margin-top:8px">${docs.filter(x=>x.depto===d&&x.estado==='en_revision').map(x=>filaDoc(x, ps, {revisar:adm})).join('')}</div>`:''}
       <div class="row wrap" style="justify-content:flex-end;gap:6px;margin-top:12px">${adm?'<button class="btn" id="rgAdd">+ Agregar persona</button>':''}<button class="btn sec" data-close>Cerrar</button></div>`);
+    firmarPendientes?.();
     $('#rgAdd',m)?.addEventListener('click',()=>formPersonaRegistro(d, listo, true));
-    m.addEventListener('click', async e=>{ const b=e.target.closest('[data-fin]'); if(!b) return; if(!await confirmBox('Se registra hoy como fecha de término (venta, fin del arriendo o mudanza). El historial queda. ¿Continuar?')) return; try{ await q(T('registro_personas').update({hasta:todayStr()}).eq('id',b.dataset.fin)); closeModal(); toast('Relación terminada'); listo(); }catch(err){ toast(errMsg(err)); } }); };
+    m.addEventListener('click', async e=>{ if(subirDocAnio(e, ps, listo)||await revisarDoc(e, listo)) return; const b=e.target.closest('[data-fin]'); if(!b) return; if(!await confirmBox('Se registra hoy como fecha de término (venta, fin del arriendo o mudanza). El historial queda. ¿Continuar?')) return; try{ await q(T('registro_personas').update({hasta:todayStr()}).eq('id',b.dataset.fin)); closeModal(); toast('Relación terminada'); listo(); }catch(err){ toast(errMsg(err)); } }); };
   $('#bReq')?.addEventListener('click', async()=>{ if(!await confirmBox('Se pedirá a todos los propietarios revisar y confirmar los datos de su unidad (requerimiento anual del Decreto 7). ¿Enviar?')) return; try{ const n=await q(sb.rpc('requerir_registro')); toast(`Requerimiento enviado a ${n} propietario(s)`); }catch(err){ toast(errMsg(err)); } });
   $('#bRegX').addEventListener('click', async()=>{ try{ await q(sb.rpc('registrar_exportacion',{p_que:'Registro de copropietarios (Excel)'})); }catch(err){ toast(errMsg(err)); return; } const B=v=>({v,b:true});
     descargar(new Blob([window.MiniXlsx.build([{name:'Registro', widths:[10,16,30,14,28,34,12,14,14,14], rows:[[B(S.cfg?.nombre||'')],[B('Registro de copropietarios, arrendatarios y ocupantes')],[],[B('Unidad'),B('Relación'),B('Nombre'),B('RUT'),B('Correo'),B('Domicilio'),B('Permanencia'),B('Arriendo hasta'),B('Desde'),B('Hasta')],
       ...ps.filter(p=>p.estado==='vigente').sort((a,b)=>porNum(a.depto,b.depto)).map(p=>[p.depto, REL_REG[p.relacion], p.nombre+(p.persona_juridica?' (rep. '+p.representante+')':''), p.menor?'menor de edad':(p.rut||''), p.correo||'', p.domicilio||'', p.permanente?'permanente':'transitorio', p.arriendo_hasta||'', p.desde, p.hasta||''])]}])],{type:window.MiniXlsx.MIME}), 'registro-copropietarios.xlsx'); });
   $('#rgBody').addEventListener('click', async e=>{ const t=x=>e.target.closest(x); let b;
+    if(t('a[data-f]')) return; if(await revisarDoc(e, listo)) return;
     if(b=t('[data-ap]')){ try{ await q(T('registro_personas').update({estado:'vigente'}).eq('id',b.dataset.ap)); toast('Incorporado al registro'); listo(); }catch(err){ toast(errMsg(err)); } }
     else if(b=t('[data-re]')){ const mo=await askText('Motivo del rechazo (lo ve la unidad)'); if(!mo) return; try{ await q(T('registro_personas').update({estado:'rechazado', motivo:mo.trim()}).eq('id',b.dataset.re)); toast('Rechazado'); listo(); }catch(err){ toast(errMsg(err)); } }
     else if(b=t('[data-baja]')){ try{ await q(T('registro_personas').update({hasta:todayStr()}).eq('id',b.dataset.baja)); toast('Baja aplicada'); listo(); }catch(err){ toast(errMsg(err)); } }
@@ -1311,13 +1422,15 @@ VIEWS.registro = function(){
 function registroUnidad(){
   const dep=myDepto(), prop=role()==='propietario';
   setMain(`<h1>Registro de tu unidad</h1><p class="small muted">Depto ${esc(dep)}. La Ley de Copropiedad exige un registro de copropietarios, arrendatarios y ocupantes. ${prop?'Como propietario, informas los cambios dentro de 60 días y confirmas los datos una vez al año.':'Si algo no está al día, avísale al propietario o a la administración.'}</p><div id="ruBody"><div class="empty">Cargando…</div></div>`);
-  const w=watch(['registro_personas','registro_confirmaciones','unidades'], async()=>{ const [a,b]=await Promise.all([q(T('registro_personas').select('*').order('ts')), q(sb.rpc('registro_estado'))]); return {a,b}; }, ({a,b})=>{ const el=$('#ruBody'); if(!el) return; const st=b[0]||{faltantes:[],confirmado:false}, repr=S.unidades[dep]?.arrendatario_representa!==false;
+  let ps=[];
+  const w=watch(['registro_personas','registro_confirmaciones','unidades','unidad_documentos'], async()=>{ const [a,b,c]=await Promise.all([q(T('registro_personas').select('*').order('ts')), q(sb.rpc('registro_estado')), prop?q(T('unidad_documentos').select('*').in('tipo',DOC_ANUAL).eq('depto',dep).order('ts',{ascending:false})).catch(()=>[]):[]]); return {a,b,c}; }, ({a,b,c})=>{ const el=$('#ruBody'); if(!el||$('.modal')) return; ps=a; const st=b.find(x=>x.depto===dep)||b[0]||{faltantes:[],confirmado:false}, repr=S.unidades[dep]?.arrendatario_representa!==false;
     el.innerHTML=`${st.faltantes.length?`<div class="note">${st.faltantes.map(esc).join(' · ')}</div>`:''}<div class="list">${a.filter(p=>!p.hasta&&p.estado!=='rechazado').map(p=>filaRegistro(p, prop&&p.estado==='vigente'&&!p.baja_solicitada?`<button class="btn sec sm" data-pbaja="${p.id}">Ya no vive / ya no es dueño</button>`:'')).join('')||'<div class="empty">Tu unidad aún no tiene personas registradas</div>'}</div>
       ${a.some(p=>p.estado==='rechazado')?`<p class="small muted">Rechazados por la administración: ${a.filter(p=>p.estado==='rechazado').map(p=>esc(p.nombre)+' ('+esc(p.motivo||'')+')').join(', ')}</p>`:''}
       ${prop?`<div class="row wrap" style="margin-top:10px;gap:6px"><button class="btn sec" id="ruAdd">+ Informar una persona</button></div>
+      <div class="card" style="margin-top:12px"><h3>Documentos del año</h3><p class="small muted">Cada año, comparte un certificado de dominio vigente de la unidad y una foto de la cédula de identidad, por ambos lados, de cada copropietario. También los encuentras en Comunidad conectada.</p>${bloqueDocsAnio(dep, c, a, {subir:true})}${c.filter(x=>x.estado==='rechazado'&&anioDoc(x)===new Date().getFullYear()).map(x=>filaDoc(x, a)).join('')}</div>
       <div class="card" style="margin-top:12px"><h3>Confirmación anual</h3><p class="small">${st.confirmado?`<span class="pill ok">Confirmado en ${new Date().getFullYear()}</span>`:'Aún no confirmas este año.'}</p><form id="fRc"><label class="sw" style="margin-bottom:10px"><input type="checkbox" name="repr" ${repr?'checked':''}> Si no asisto a una asamblea ni doy poder, me puede representar el arrendatario u ocupante de la unidad (así lo dice la ley salvo que lo excluyas; en materias de mayoría reforzada siempre necesita un poder)</label><button class="btn">Confirmo que los datos de mi unidad están al día</button></form></div>`:''}`; });
   const listo=()=>w.reload();
-  $('#ruBody').addEventListener('click', async e=>{ if(e.target.id==='ruAdd') return formPersonaRegistro(dep, listo, false); const b=e.target.closest('[data-pbaja]'); if(!b) return; if(!await confirmBox('Se informará a la administración para que registre el término. ¿Continuar?')) return; try{ await q(T('registro_personas').update({hasta:todayStr()}).eq('id',b.dataset.pbaja)); toast('Baja informada a la administración'); listo(); }catch(err){ toast(errMsg(err)); } });
+  $('#ruBody').addEventListener('click', async e=>{ if(e.target.id==='ruAdd') return formPersonaRegistro(dep, listo, false); if(subirDocAnio(e, ps, listo)) return; const b=e.target.closest('[data-pbaja]'); if(!b) return; if(!await confirmBox('Se informará a la administración para que registre el término. ¿Continuar?')) return; try{ await q(T('registro_personas').update({hasta:todayStr()}).eq('id',b.dataset.pbaja)); toast('Baja informada a la administración'); listo(); }catch(err){ toast(errMsg(err)); } });
   $('#ruBody').addEventListener('submit', async e=>{ e.preventDefault(); if(e.target.id!=='fRc') return; try{ await q(sb.rpc('confirmar_registro',{p_arrendatario_representa:$('[name=repr]',e.target).checked})); toast('Registro confirmado. ¡Gracias!'); listo(); }catch(err){ toast(errMsg(err)); } });
 }
 
@@ -1799,7 +1912,7 @@ function editarPresupuesto(anio, ps, D, listo){
 // ---------- Rendición de cuentas mensual ----------
 async function panelRendicion(el, X, sigue=()=>true){ const {D, movs, fondos, fmov}=X; const mes=el.dataset.mes||monthStr(); const [y,mm]=mes.split('-').map(Number);
   const ini=mes+'-01', fin=new Date(y,mm,0).toISOString().slice(0,10), enMes=f=>f>=ini&&f<=fin;
-  let banco=[], pre=[]; try{ [banco,pre]=await Promise.all([q(T('banco_movimientos').select('estado,monto,fecha').lte('fecha',fin)).catch(()=>[]), q(T('presupuestos').select('*').eq('anio',y)).catch(()=>[])]); }catch(e){}
+  let banco=[], pre=[], fu=[]; try{ [banco,pre,fu]=await Promise.all([q(T('banco_movimientos').select('estado,monto,fecha').lte('fecha',fin)).catch(()=>[]), q(T('presupuestos').select('*').eq('anio',y)).catch(()=>[]), q(sb.rpc('fondos_por_unidad')).catch(()=>[])]); }catch(e){}
   if(!sigue()) return;
   const g=D.G[mes], items=g?.publicado?(g.items||[]):[], emitido=Object.values(D.U).flatMap(z=>z.rows).filter(r=>r.periodo===mes).reduce((a,r)=>a+Number(r.monto),0);
   const pagosMes=D.pagos.filter(p=>enCaja(p)&&enMes(p.fecha)), gcMes=pagosMes.reduce((a,p)=>a+Number(p.monto),0);
@@ -1810,6 +1923,10 @@ async function panelRendicion(el, X, sigue=()=>true){ const {D, movs, fondos, fm
   const prevFin=new Date(y,mm-1,0).toISOString().slice(0,10), sIni=saldoAl(prevFin), sFin=saldoAl(fin);
   const fondoEn=(f,hasta)=>Number(f.saldo_inicial)+fmov.filter(v=>v.fondo_id===f.id&&v.fecha<=hasta).reduce((a,v)=>a+(v.tipo==='uso'?-1:1)*Number(v.monto),0);
   const fondoMes=(f,t)=>fmov.filter(v=>v.fondo_id===f.id&&v.tipo===t&&enMes(v.fecha)).reduce((a,v)=>a+Number(v.monto),0);
+  // recaudado: la parte de cada fondo en los pagos de las unidades, por la fecha del pago
+  const recHasta=(f,hasta)=>fu.filter(v=>v.fondo_id===f.id&&v.tipo==='recaudado'&&v.fecha<=hasta).reduce((a,v)=>a+Number(v.monto),0);
+  const recMes=f=>fu.filter(v=>v.fondo_id===f.id&&v.tipo==='recaudado'&&enMes(v.fecha)).reduce((a,v)=>a+Number(v.monto),0);
+  const fondoRecEn=(f,hasta)=>Number(f.saldo_inicial)+recHasta(f,hasta)+fmov.filter(v=>v.fondo_id===f.id&&v.tipo!=='aporte'&&v.fecha<=hasta).reduce((a,v)=>a+(v.tipo==='uso'?-1:1)*Number(v.monto),0);
   const us=Object.values(D.U), morosos=us.filter(z=>z.vencido>0).sort((a,b)=>b.vencido-a.vencido);
   const R=realPorCategoria(D.gastos, y), P={}; pre.forEach(p=>P[p.categoria]=p.montos.map(Number)); const catsP=[...new Set([...Object.keys(P),...Object.keys(R)])].sort();
   const bp=banco.filter(b=>b.estado==='pendiente');
@@ -1817,7 +1934,7 @@ async function panelRendicion(el, X, sigue=()=>true){ const {D, movs, fondos, fm
       <p>Emitido a las unidades: <b>${clp(emitido)}</b> · recaudado de este período a la fecha: <b>${clp(recPer)}</b> (${emitido?Math.round(recPer/emitido*100):0} %).</p>`:'<p class="muted">El período no está publicado.</p>'}
     <h2>2. Ingresos y egresos del mes</h2><table><tbody><tr><td>Saldo de caja al inicio del mes</td><td class="num">${clp(sIni)}</td></tr><tr><td>Pagos de gastos comunes recibidos (${pagosMes.length})</td><td class="num">${clp(gcMes)}</td></tr>${Object.entries(ing).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<tr><td>Otro ingreso: ${esc(k)}</td><td class="num">${clp(v)}</td></tr>`).join('')}
       ${Object.entries(egr).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<tr><td>Egreso: ${esc(k)}</td><td class="num">−${clp(v)}</td></tr>`).join('')}<tr><th>Saldo de caja al cierre</th><th class="num">${clp(sFin)}</th></tr></tbody></table>
-    <h2>3. Fondos</h2>${fondos.length?`<table><thead><tr><th>Fondo</th><th class="num">Saldo inicial</th><th class="num">Aportes</th><th class="num">Usos</th><th class="num">Saldo al cierre</th></tr></thead><tbody>${fondos.map(f=>`<tr><td>${esc(f.nombre)}</td><td class="num">${clp(fondoEn(f,prevFin))}</td><td class="num">${clp(fondoMes(f,'aporte'))}</td><td class="num">${clp(fondoMes(f,'uso'))}</td><td class="num">${clp(fondoEn(f,fin))}</td></tr>`).join('')}</tbody></table>`:'<p class="muted">Sin fondos.</p>'}
+    <h2>3. Fondos</h2>${fondos.length?`<table><thead><tr><th>Fondo</th><th class="num">Saldo inicial</th><th class="num">Cobrado</th><th class="num">Recaudado</th><th class="num">Usos</th><th class="num">Saldo al cierre (cobrado)</th><th class="num">Saldo al cierre (recaudado)</th></tr></thead><tbody>${fondos.map(f=>`<tr><td>${esc(f.nombre)}</td><td class="num">${clp(fondoEn(f,prevFin))}</td><td class="num">${clp(fondoMes(f,'aporte'))}</td><td class="num">${clp(recMes(f))}</td><td class="num">${clp(fondoMes(f,'uso'))}</td><td class="num">${clp(fondoEn(f,fin))}</td><td class="num">${clp(fondoRecEn(f,fin))}</td></tr>`).join('')}</tbody></table><p class="small muted">Cobrado: lo que se cobró a la comunidad al publicar cada período. Recaudado: la parte del fondo en los pagos recibidos de las unidades.</p>`:'<p class="muted">Sin fondos.</p>'}
     <h2>4. Morosidad (hoy)</h2><p>Por cobrar ${clp(us.reduce((a,z)=>a+z.deuda,0))} · vencido ${clp(us.reduce((a,z)=>a+z.vencido,0))} · en convenio ${clp(us.reduce((a,z)=>a+z.convenio,0))} · ${morosos.length} ${morosos.length===1?'unidad morosa':'unidades morosas'}.</p>
       ${morosos.length?`<table><thead><tr><th>Unidad</th><th class="num">Vencido</th><th class="num">Deuda total</th></tr></thead><tbody>${morosos.map(z=>`<tr><td>${esc(z.depto)}</td><td class="num">${clp(z.vencido)}</td><td class="num">${clp(z.deuda)}</td></tr>`).join('')}</tbody></table>`:''}
     <h2>5. Presupuesto ${y}</h2>${catsP.length?`<table><thead><tr><th>Categoría</th><th class="num">Presupuesto del mes</th><th class="num">Real del mes</th><th class="num">Presupuesto a la fecha</th><th class="num">Real a la fecha</th></tr></thead><tbody>${catsP.map(k=>{ const p=P[k]||Array(12).fill(0), r=R[k]||Array(12).fill(0); const s=a=>a.slice(0,mm).reduce((x,z)=>x+z,0); return `<tr><td>${esc(k)}</td><td class="num">${clp(p[mm-1])}</td><td class="num">${clp(r[mm-1])}</td><td class="num">${clp(s(p))}</td><td class="num">${clp(s(r))}</td></tr>`; }).join('')}</tbody></table>`:'<p class="muted">Sin presupuesto.</p>'}
@@ -1827,8 +1944,64 @@ async function panelRendicion(el, X, sigue=()=>true){ const {D, movs, fondos, fm
   $('#rnMes',el).addEventListener('change',e=>{ el.dataset.mes=e.target.value; panelRendicion(el, X, sigue); });
   $('#bRnImp',el).addEventListener('click', async()=>{ const c=S.cfg||{}; imprimir('rendicion-'+mes, `${await cabeceraImpresion()}<h1>Rendición de cuentas · ${esc(fmtMonth(mes))}</h1><p class="sub">Emitida el ${fmtDay(todayStr())}</p>${cuerpo}<p style="margin-top:40px">______________________________ &nbsp; &nbsp; ______________________________<br>Administración · ${esc(c.nombre||'')} &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; Comité de administración</p>`); }); }
 
+function formFondo(f={}, listo){ const m=modal(`<h3>${f.id?'Editar':'Nuevo'} fondo</h3><form id="fFo"><label class="f"><span>Nombre</span><input type="text" name="nombre" value="${esc(f.nombre||'')}" placeholder="Ej: Fondo de reserva, Fondo de mantención" required></label>
+  <label class="sw" style="margin-bottom:10px"><input type="checkbox" name="reserva" ${f.reserva?'checked':''}> Es el fondo común de reserva que exige la ley</label>
+  <div class="row"><label class="f grow"><span>Aporte sugerido (% de los gastos del período)</span><input type="text" inputmode="decimal" data-dec name="pct" value="${aDec(f.pct)}"></label><label class="f grow"><span>Saldo al empezar a usar la app</span><input type="text" inputmode="numeric" data-clp name="saldo_inicial" value="${Number(f.saldo_inicial)||0}" ${f.id?'disabled':''}></label></div>
+  <label class="f"><span>Descripción (opcional)</span><input type="text" name="descripcion" value="${esc(f.descripcion||'')}"></label>${f.id?`<label class="sw" style="margin-bottom:10px"><input type="checkbox" name="activo" ${f.activo?'checked':''}> Activo</label>`:''}
+  <p class="small muted">Con un aporte sugerido, al crear un período se agrega el ítem del fondo y el botón "Calcular aportes a fondos" calcula su monto. El reglamento de copropiedad fija el porcentaje; confírmalo.</p><button class="btn full">Guardar</button></form>`);
+  $('#fFo',m).addEventListener('submit', async ev=>{ ev.preventDefault(); const d=formData(ev.target); const o={nombre:d.nombre.trim(), reserva:!!d.reserva, pct:Number(d.pct)||0, descripcion:d.descripcion.trim()}; if(f.id) o.activo=!!d.activo; else o.saldo_inicial=Number(d.saldo_inicial)||0;
+    try{ await q(f.id?T('fondos').update(o).eq('id',f.id):T('fondos').insert(o)); closeModal(); toast('Fondo guardado'); listo(); }catch(err){ toast('Error: '+errMsg(err)); } }); }
+function detalleFondo(f, x={}, ms=[], listo){ const TM={aporte:'Aporte cobrado',uso:'Uso',ajuste:'Ajuste'}, adm=isAdmin();
+  const m=modal(`<h3>${esc(f.nombre)}</h3><div class="kpi"><div class="k"><b>${clp(x.saldo)}</b><span>Saldo según lo cobrado</span></div><div class="k"><b>${clp(x.saldo_recaudado??x.saldo)}</b><span>Saldo según lo recaudado</span></div><div class="k"><b>${clp(x.aportes)}</b><span>Cobrado</span></div><div class="k"><b>${clp(x.recaudado||0)}</b><span>Recaudado</span></div><div class="k"><b>${clp(x.usos)}</b><span>Usos</span></div></div>
+  ${adm?`<div class="row wrap" style="gap:6px;margin:12px 0"><button class="btn" id="foUso">Registrar uso</button><button class="btn sec" id="foAj">Ajuste</button><button class="btn sec" id="foEd">Editar</button></div>`:''}
+  <div class="list">${ms.map(v=>`<div class="item static"><div class="hd"><b>${TM[v.tipo]} · ${v.tipo==='uso'?'−':''}${clp(v.monto)}</b><span class="muted small">${fmtDay(v.fecha)}</span></div><div class="meta">${esc(v.descripcion||'')}${v.caja_id?' · también en el flujo de caja':''}</div>${adm&&!v.periodo?`<div class="row acc"><button class="btn sec sm" data-delfm="${v.id}">Eliminar</button></div>`:''}</div>`).join('')||'<div class="empty">Sin movimientos</div>'}<div class="item static"><div class="meta">Saldo inicial ${clp(f.saldo_inicial)}</div></div></div>
+  <div class="center" style="margin-top:12px"><button class="btn sec" data-close>Cerrar</button></div>`);
+  $('#foEd',m)?.addEventListener('click',()=>formFondo(f, listo));
+  $('#foUso',m)?.addEventListener('click',()=>{ const m2=modal(`<h3>Usar ${esc(f.nombre)}</h3><p class="small muted">Saldo actual ${clp(x.saldo)}. Si usas más, el fondo queda en negativo.</p><form id="fUs"><label class="f"><span>En qué se usó</span><input type="text" name="d" required placeholder="Ej: reparación bomba de agua, factura 1234"></label><div class="row"><label class="f grow"><span>Monto</span><input type="text" inputmode="numeric" data-clp name="m" required></label><label class="f grow"><span>Fecha</span><input type="date" name="f" value="${todayStr()}" required></label></div><label class="sw" style="margin-bottom:10px"><input type="checkbox" name="e" checked> Registrar también el egreso en el flujo de caja</label><button class="btn full">Registrar uso</button></form>`);
+    $('#fUs',m2).addEventListener('submit', async ev=>{ ev.preventDefault(); const d=formData(ev.target); try{ await q(sb.rpc('usar_fondo',{p_fondo:f.id, p_monto:Number(d.m), p_fecha:d.f, p_descripcion:d.d.trim(), p_egreso:!!d.e})); closeModal(); toast('Uso registrado'); listo(); }catch(err){ toast('Error: '+errMsg(err)); } }); });
+  $('#foAj',m)?.addEventListener('click',()=>{ const m2=modal(`<h3>Ajuste de ${esc(f.nombre)}</h3><p class="small muted">Para cuadrar el saldo con la cuenta del banco (intereses ganados, diferencias). Positivo suma, negativo resta. No pasa por el flujo de caja.</p><form id="fAj"><label class="f"><span>Motivo</span><input type="text" name="d" required></label><div class="row"><label class="f grow"><span>Monto</span><input type="text" inputmode="numeric" data-clp="neg" name="m" required></label><label class="f grow"><span>Fecha</span><input type="date" name="f" value="${todayStr()}" required></label></div><button class="btn full">Guardar ajuste</button></form>`);
+    $('#fAj',m2).addEventListener('submit', async ev=>{ ev.preventDefault(); const d=formData(ev.target); try{ await q(T('fondo_movimientos').insert({fondo_id:f.id, tipo:'ajuste', monto:Number(d.m), fecha:d.f, descripcion:d.d.trim()})); closeModal(); toast('Ajuste guardado'); listo(); }catch(err){ toast('Error: '+errMsg(err)); } }); });
+  m.addEventListener('click', async ev=>{ const d=ev.target.closest('[data-delfm]'); if(!d) return; ev.preventDefault(); if(!await confirmBox('¿Eliminar este movimiento? Si generó un egreso en el flujo de caja, elimínalo también allí.')) return; try{ await q(T('fondo_movimientos').delete().eq('id',d.dataset.delfm)); toast('Movimiento eliminado'); listo(); }catch(err){ toast('Error: '+errMsg(err)); } }); }
+
+// FONDOS: fondo de reserva y otros fondos de la comunidad. Se cobran en la boleta junto con el gasto común,
+// en una glosa aparte, pero no son gasto: se ahorran y se usan con registro de en qué. Cada fondo se lleva
+// de dos maneras: lo cobrado a la comunidad (al publicar cada período) y lo recaudado (la parte del fondo en
+// cada pago de las unidades, asociada a la unidad). La comunidad ve saldos, aportes y usos; cada unidad, lo suyo.
+VIEWS.fondos = function(param){
+  const adm=isAdmin(), staff=['comite','admin'].includes(role()); let fondos=[], fmov=[], saldos=[], fu=[];
+  let modo=param==='recaudado'||param==='cobrado'?param:(lsGet('fondosModo')||'cobrado'), y=new Date().getFullYear();
+  setMain(`<h1>Fondos</h1><p class="small muted">Los fondos se cobran en la boleta junto con el gasto común, en una glosa aparte: no son gasto del mes, sino ahorro de la comunidad para imprevistos y obras.</p>
+    <div class="row wrap" style="gap:8px;margin-bottom:10px;align-items:center">${adm?'<button class="btn" id="bFondo">+ Nuevo fondo</button>':''}<span class="small muted" style="margin-left:auto">Contabilizar por</span><div class="tabs" id="foModo" style="margin:0"><button data-m="cobrado">Cobrado</button><button data-m="recaudado">Recaudado</button></div></div>
+    <div id="foBody"><div class="empty">Cargando…</div></div>`);
+  const w=watch(['fondos','fondo_movimientos','gastos','gasto_unidades','pagos','convenios'], async()=>{ const [a,b,c,d]=await Promise.all([q(T('fondos').select('*').order('creado')), q(T('fondo_movimientos').select('*').order('fecha',{ascending:false}).limit(3000)), q(sb.rpc('saldos_fondos')).catch(()=>[]), q(sb.rpc('fondos_por_unidad')).catch(()=>[])]); return {a,b,c,d}; },
+    ({a,b,c,d})=>{ fondos=a; fmov=b; saldos=c; fu=d||[]; if(!$('.modal')) draw(); });
+  const listo=()=>w.reload(), sd=id=>saldos.find(x=>x.fondo_id===id)||{aportes:0,usos:0,ajustes:0,saldo:0,recaudado:0,saldo_recaudado:0};
+  const suma=(f,filtro)=>fu.filter(v=>v.fondo_id===f.id&&filtro(v)).reduce((a,v)=>a+Number(v.monto),0);
+  const draw=()=>{ const el=$('#foBody'); if(!el) return; const rec=modo==='recaudado';
+    $$('#foModo button').forEach(b=>b.classList.toggle('on',b.dataset.m===modo));
+    const vis=fondos.filter(f=>f.activo||staff), saldoDe=f=>Number(rec?sd(f.id).saldo_recaudado:sd(f.id).saldo)||0, total=vis.reduce((a,f)=>a+saldoDe(f),0);
+    const cob=vis.reduce((a,f)=>a+Number(sd(f.id).aportes||0),0), recd=vis.reduce((a,f)=>a+Number(sd(f.id).recaudado||0),0);
+    // por período: lo cobrado ese período, o lo recaudado de ese cobro
+    const pers=[...new Set(fu.map(v=>v.periodo))].sort().reverse().slice(0,12);
+    const porPer=(f,p)=>staff?(rec?suma(f,v=>v.periodo===p&&v.tipo==='recaudado'):fmov.filter(m=>m.fondo_id===f.id&&m.tipo==='aporte'&&m.periodo===p).reduce((a,m)=>a+Number(m.monto),0)):suma(f,v=>v.periodo===p&&v.tipo===modo);
+    // por unidad
+    const us=[...new Set(fu.map(v=>v.depto))].sort(porNum), uDe=(f,d,t)=>suma(f,v=>v.depto===d&&v.tipo===t);
+    const celU=(f,d)=>{ const c=uDe(f,d,'cobrado'), r=uDe(f,d,'recaudado'); return c?`${clp(r)} <span class="muted small">de ${clp(c)}</span>${c-r>=1?` <span class="pill wa">debe ${clp(c-r)}</span>`:' <span class="pill ok">al día</span>'}`:'<span class="muted small">—</span>'; };
+    const usos=fmov.filter(m=>m.tipo==='uso').slice(0,15);
+    el.innerHTML=`${adm&&!fondos.some(f=>f.reserva)?`<div class="note" style="margin-bottom:10px">No hay un fondo común de reserva. La Ley de Copropiedad Inmobiliaria exige formarlo con un recargo sobre los gastos comunes; el porcentaje lo fija el reglamento dentro del mínimo legal. Créalo con "+ Nuevo fondo" y márcalo como fondo de reserva.</div>`:''}
+      <div class="kpi"><div class="k"><b>${clp(total)}</b><span>Saldo total según lo ${rec?'recaudado':'cobrado'}</span></div><div class="k"><b>${clp(cob)}</b><span>Cobrado a la comunidad</span></div><div class="k"><b>${clp(recd)}</b><span>Recaudado en pagos</span></div><div class="k"><b>${clp(Math.max(cob-recd,0))}</b><span>Por recaudar</span></div></div>
+      <div class="list">${vis.map(f=>{ const x=sd(f.id); return `<div class="item" data-fondo="${f.id}"><div class="hd"><b>${esc(f.nombre)}</b><span class="row" style="gap:4px">${f.reserva?'<span class="pill in">Reserva</span>':''}${f.activo?'':'<span class="pill mu">Inactivo</span>'}<b style="${saldoDe(f)<0?'color:var(--er)':''}">${clp(saldoDe(f))}</b></span></div><div class="meta">${f.descripcion?esc(f.descripcion)+' · ':''}cobrado ${clp(x.aportes)} · recaudado ${clp(x.recaudado||0)} · por recaudar ${clp(Math.max(Number(x.aportes)-Number(x.recaudado||0),0))} · usos ${clp(x.usos)}${Number(x.ajustes)?' · ajustes '+clp(x.ajustes):''}${staff?' · saldo inicial '+clp(f.saldo_inicial):''}${Number(f.pct)>0?' · aporte de '+numCL(f.pct,2)+' % del gasto común':''}</div></div>`; }).join('')||'<div class="empty">La comunidad aún no tiene fondos</div>'}</div>
+      ${pers.length&&vis.length?`<h2>${staff?'Aportes':'Aportes de tu unidad'} por período · ${rec?'recaudado':'cobrado'}</h2><div class="card" style="overflow:auto"><table><thead><tr><th>Período</th>${vis.map(f=>`<th class="num">${esc(f.nombre)}</th>`).join('')}<th class="num">Total</th></tr></thead><tbody>${pers.map(p=>`<tr><td>${esc(fmtMonth(p))}</td>${vis.map(f=>`<td class="num">${porPer(f,p)?clp(porPer(f,p)):'—'}</td>`).join('')}<td class="num"><b>${clp(vis.reduce((a,f)=>a+porPer(f,p),0))}</b></td></tr>`).join('')}</tbody></table></div>`:''}
+      ${us.length&&vis.length?`<h2>${staff?'Por unidad':'Tu unidad'}</h2><div class="card" style="overflow:auto"><table><thead><tr><th>Unidad</th>${vis.map(f=>`<th>${esc(f.nombre)}: recaudado de lo cobrado</th>`).join('')}</tr></thead><tbody>${us.map(d=>`<tr><td><b>${esc(d)}</b></td>${vis.map(f=>`<td>${celU(f,d)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:''}
+      ${usos.length?`<h2>Últimos usos</h2><div class="list">${usos.map(m=>`<div class="item static"><div class="hd"><b>${esc(m.descripcion||'Uso')}</b><span>−${clp(m.monto)}</span></div><div class="meta">${esc(fondos.find(f=>f.id===m.fondo_id)?.nombre||'')} · ${fmtDay(m.fecha)}</div></div>`).join('')}</div>`:''}
+      <p class="small muted"><b>Cobrado</b>: lo que se cobró a la comunidad al publicar cada período. <b>Recaudado</b>: la parte del fondo en cada pago de las unidades (un pago se reparte entre gasto común, fondos y cargos en la misma proporción en que se cobraron).${staff?' Para cobrar un fondo, agrega al período de gasto común un ítem marcado "Va al fondo…" (con un aporte sugerido se agrega solo); en la boleta aparece en la glosa Fondos. Los fondos siguen apareciendo en el presupuesto y en la rendición.':''}</p>`; };
+  $('#bFondo')?.addEventListener('click',()=>formFondo({}, listo));
+  $('#foModo').addEventListener('click',e=>{ const b=e.target.closest('[data-m]'); if(!b) return; modo=b.dataset.m; lsSet('fondosModo',modo); history.replaceState(null,'','#fondos--'+modo); draw(); });
+  $('#foBody').addEventListener('click', e=>{ const b=e.target.closest('[data-fondo]'); if(!b) return; const f=fondos.find(x=>x.id===b.dataset.fondo); detalleFondo(f, sd(f.id), fmov.filter(x=>x.fondo_id===f.id), listo); });
+};
 VIEWS.finanzas = function(param){
-  const adm=isAdmin(); const TABS={estado:'Estado',pagos:'Pagos',convenios:'Convenios',cargos:'Cargos',fondos:'Fondos',caja:'Flujo de caja',facturas:'Facturas',banco:'Banco',presupuesto:'Presupuesto',rendicion:'Rendición',suspension:'Suspensión de luz',certificados:'Certificados'};
+  if(param==='fondos'){ location.replace('#fondos'); return; }   // los fondos tienen su propia sección
+  const adm=isAdmin(); const TABS={estado:'Estado',pagos:'Pagos',convenios:'Convenios',cargos:'Cargos',caja:'Flujo de caja',facturas:'Facturas',banco:'Banco',presupuesto:'Presupuesto',rendicion:'Rendición',suspension:'Suspensión de luz',certificados:'Certificados'};
   let tab=TABS[param]?param:'estado', D=null, movs=[], anio=new Date().getFullYear(), cargos=[], fondos=[], fmov=[], saldos=[], verAnul=false;
   setMain(`<h1>Finanzas</h1><div class="tabs" id="fTabs">${Object.entries(TABS).map(([k,v])=>`<button data-t="${k}" class="${k===tab?'on':''}">${v}</button>`).join('')}</div><div id="fBody"><div class="empty">Cargando…</div></div>`);
   const w=watch(['gastos','gasto_unidades','pagos','convenios','convenio_cuotas','caja_movimientos','cargos','fondos','fondo_movimientos','suspensiones','suspension_votos','suspension_eventos','condiciones_especiales'], async()=>{ const [d,mv,cg,fo,fm,sd]=await Promise.all([finDatos(), q(T('caja_movimientos').select('*').order('fecha',{ascending:false}).limit(5000)), q(T('cargos').select('*').order('ts',{ascending:false}).limit(2000)), q(T('fondos').select('*').order('creado')), q(T('fondo_movimientos').select('*').order('fecha',{ascending:false}).limit(2000)), q(sb.rpc('saldos_fondos')).catch(()=>[])]); return {d,mv,cg,fo,fm,sd}; },
@@ -1850,11 +2023,6 @@ VIEWS.finanzas = function(param){
       <div class="list" style="margin-top:12px">${cs.map(c=>`<div class="item static"><div class="hd"><b>Depto ${esc(c.depto)} · ${esc(TIPO_CARGO[c.tipo])} · ${clp(c.estado==='anulado'?c.monto_original:c.monto)}</b><span class="row" style="gap:4px">${c.estado==='anulado'?'<span class="pill mu">Anulado</span>':Number(c.monto)<Number(c.monto_original)?'<span class="pill wa">Rebajado</span>':''}<span class="muted small">${esc(fmtMonth(c.periodo))}</span></span></div>
         <div class="meta">${esc(c.descripcion||'')}${c.descripcion?' · ':''}se cobra en el gasto común de ${esc(fmtMonth(c.periodo))}${Number(c.monto)<Number(c.monto_original)&&c.estado!=='anulado'?' · rebajado desde '+clp(c.monto_original):''}${c.motivo?' · motivo: '+esc(c.motivo):''}</div>${adm&&c.estado==='vigente'?`<div class="row acc"><button class="btn sec sm" data-rebajar="${c.id}">Rebajar</button><button class="btn sec sm" data-anularc="${c.id}">Anular</button></div>`:''}</div>`).join('')||'<div class="empty">Sin cargos</div>'}</div>
       <p class="small muted">Multas (aplicadas desde un caso en Multas), arriendo de espacios comunes y otros cobros a una unidad. Se suman a su gasto común del período indicado. El arriendo de un espacio con costo se carga solo al aprobarse la reserva, y se anula si se cancela. Un cargo no se borra: se rebaja o se anula (condonación) con un motivo, y queda el registro.</p>`; }
-    else if(tab==='fondos'){ const sd=id=>saldos.find(x=>x.fondo_id===id)||{aportes:0,usos:0,ajustes:0,saldo:0};
-      el.innerHTML=`${adm?'<div style="margin-bottom:10px"><button class="btn" id="bFondo">+ Nuevo fondo</button></div>':''}
-      ${!fondos.some(f=>f.reserva)?`<div class="note" style="margin-bottom:10px">No hay un fondo común de reserva. La Ley de Copropiedad Inmobiliaria exige formarlo con un recargo sobre los gastos comunes; el porcentaje lo fija el reglamento dentro del mínimo legal.${adm?' Créalo con "+ Nuevo fondo" y márcalo como fondo de reserva.':''}</div>`:''}
-      <div class="list">${fondos.map(f=>{ const x=sd(f.id); return `<div class="item" data-fondo="${f.id}"><div class="hd"><b>${esc(f.nombre)}</b><span class="row" style="gap:4px">${f.reserva?'<span class="pill in">Reserva legal</span>':''}${f.activo?'':'<span class="pill mu">Inactivo</span>'}<b>${clp(x.saldo)}</b></span></div><div class="meta">Saldo inicial ${clp(f.saldo_inicial)} · aportes ${clp(x.aportes)} · usos ${clp(x.usos)}${Number(x.ajustes)?' · ajustes '+clp(x.ajustes):''}${Number(f.pct)>0?' · aporte sugerido '+numCL(f.pct,2)+' %':''}</div></div>`; }).join('')||'<div class="empty">Sin fondos</div>'}</div>
-      <p class="small muted">Los fondos se provisionan con ítems del gasto común marcados "Va al fondo…": al publicar el período, el aporte se anota solo. Al usar un fondo se registra en qué y, si se quiere, también el egreso en el flujo de caja.</p>`; }
     else if(tab==='suspension'){ panelSuspension(el, listo, ()=>tab==='suspension'); }
     else if(tab==='certificados'){ panelCertificados(el, ()=>tab==='certificados'); }
     else if(tab==='banco'){ panelBanco(el, listo, ()=>tab==='banco'); }
@@ -1879,24 +2047,6 @@ VIEWS.finanzas = function(param){
     $('#fMv',m).addEventListener('submit', async e=>{ e.preventDefault(); const d=formData(e.target); const b=$('button',e.target); busy(b,true); try{ await q(T('caja_movimientos').insert({tipo:d.tipo, fecha:d.fecha, categoria:d.categoria.trim(), descripcion:d.descripcion.trim(), monto:Number(d.monto), registrado_por:S.uid})); closeModal(); toast('Movimiento guardado'); listo(); }catch(err){ toast('Error: '+errMsg(err)); busy(b,false); } }); };
   $('#fTabs').addEventListener('click',e=>{ const b=e.target.closest('button'); if(!b) return; $$('#fTabs button').forEach(x=>x.classList.remove('on')); b.classList.add('on'); tab=b.dataset.t; draw(); });
   $('#fBody').addEventListener('change',e=>{ if(e.target.id==='fAnio'){ anio=Number(e.target.value); draw(); } if(e.target.id==='cgAnul'){ verAnul=e.target.checked; draw(); } });
-  const formFondo=(f={})=>{ const m=modal(`<h3>${f.id?'Editar':'Nuevo'} fondo</h3><form id="fFo"><label class="f"><span>Nombre</span><input type="text" name="nombre" value="${esc(f.nombre||'')}" placeholder="Ej: Fondo de reserva, Fondo de mantención" required></label>
-    <label class="sw" style="margin-bottom:10px"><input type="checkbox" name="reserva" ${f.reserva?'checked':''}> Es el fondo común de reserva que exige la ley</label>
-    <div class="row"><label class="f grow"><span>Aporte sugerido (% de los gastos del período)</span><input type="text" inputmode="decimal" data-dec name="pct" value="${aDec(f.pct)}"></label><label class="f grow"><span>Saldo al empezar a usar la app</span><input type="text" inputmode="numeric" data-clp name="saldo_inicial" value="${Number(f.saldo_inicial)||0}" ${f.id?'disabled':''}></label></div>
-    <label class="f"><span>Descripción (opcional)</span><input type="text" name="descripcion" value="${esc(f.descripcion||'')}"></label>${f.id?`<label class="sw" style="margin-bottom:10px"><input type="checkbox" name="activo" ${f.activo?'checked':''}> Activo</label>`:''}
-    <p class="small muted">Con un aporte sugerido, al crear un período se agrega el ítem del fondo y el botón "Calcular aportes a fondos" calcula su monto. El reglamento de copropiedad fija el porcentaje; confírmalo.</p><button class="btn full">Guardar</button></form>`);
-    $('#fFo',m).addEventListener('submit', async ev=>{ ev.preventDefault(); const d=formData(ev.target); const o={nombre:d.nombre.trim(), reserva:!!d.reserva, pct:Number(d.pct)||0, descripcion:d.descripcion.trim()}; if(f.id) o.activo=!!d.activo; else o.saldo_inicial=Number(d.saldo_inicial)||0;
-      try{ await q(f.id?T('fondos').update(o).eq('id',f.id):T('fondos').insert(o)); closeModal(); toast('Fondo guardado'); listo(); }catch(err){ toast('Error: '+errMsg(err)); } }); };
-  const detalleFondo=(f,x={},ms=[])=>{ const TM={aporte:'Aporte',uso:'Uso',ajuste:'Ajuste'};
-    const m=modal(`<h3>${esc(f.nombre)}</h3><div class="kpi"><div class="k"><b>${clp(x.saldo)}</b><span>Saldo</span></div><div class="k"><b>${clp(x.aportes)}</b><span>Aportes</span></div><div class="k"><b>${clp(x.usos)}</b><span>Usos</span></div></div>
-    ${adm?`<div class="row wrap" style="gap:6px;margin:12px 0"><button class="btn" id="foUso">Registrar uso</button><button class="btn sec" id="foAj">Ajuste</button><button class="btn sec" id="foEd">Editar</button></div>`:''}
-    <div class="list">${ms.map(v=>`<div class="item static"><div class="hd"><b>${TM[v.tipo]} · ${v.tipo==='uso'?'−':''}${clp(v.monto)}</b><span class="muted small">${fmtDay(v.fecha)}</span></div><div class="meta">${esc(v.descripcion||'')}${v.caja_id?' · también en el flujo de caja':''}</div>${adm&&!v.periodo?`<div class="row acc"><button class="btn sec sm" data-delfm="${v.id}">Eliminar</button></div>`:''}</div>`).join('')||'<div class="empty">Sin movimientos</div>'}<div class="item static"><div class="meta">Saldo inicial ${clp(f.saldo_inicial)}</div></div></div>
-    <div class="center" style="margin-top:12px"><button class="btn sec" data-close>Cerrar</button></div>`);
-    $('#foEd',m)?.addEventListener('click',()=>formFondo(f));
-    $('#foUso',m)?.addEventListener('click',()=>{ const m2=modal(`<h3>Usar ${esc(f.nombre)}</h3><p class="small muted">Saldo disponible ${clp(x.saldo)}.</p><form id="fUs"><label class="f"><span>En qué se usó</span><input type="text" name="d" required placeholder="Ej: reparación bomba de agua, factura 1234"></label><div class="row"><label class="f grow"><span>Monto</span><input type="text" inputmode="numeric" data-clp name="m" required></label><label class="f grow"><span>Fecha</span><input type="date" name="f" value="${todayStr()}" required></label></div><label class="sw" style="margin-bottom:10px"><input type="checkbox" name="e" checked> Registrar también el egreso en el flujo de caja</label><button class="btn full">Registrar uso</button></form>`);
-      $('#fUs',m2).addEventListener('submit', async ev=>{ ev.preventDefault(); const d=formData(ev.target); try{ await q(sb.rpc('usar_fondo',{p_fondo:f.id, p_monto:Number(d.m), p_fecha:d.f, p_descripcion:d.d.trim(), p_egreso:!!d.e})); closeModal(); toast('Uso registrado'); listo(); }catch(err){ toast('Error: '+errMsg(err)); } }); });
-    $('#foAj',m)?.addEventListener('click',()=>{ const m2=modal(`<h3>Ajuste de ${esc(f.nombre)}</h3><p class="small muted">Para cuadrar el saldo con la cuenta del banco (intereses ganados, diferencias). Positivo suma, negativo resta. No pasa por el flujo de caja.</p><form id="fAj"><label class="f"><span>Motivo</span><input type="text" name="d" required></label><div class="row"><label class="f grow"><span>Monto</span><input type="text" inputmode="numeric" data-clp="neg" name="m" required></label><label class="f grow"><span>Fecha</span><input type="date" name="f" value="${todayStr()}" required></label></div><button class="btn full">Guardar ajuste</button></form>`);
-      $('#fAj',m2).addEventListener('submit', async ev=>{ ev.preventDefault(); const d=formData(ev.target); try{ await q(T('fondo_movimientos').insert({fondo_id:f.id, tipo:'ajuste', monto:Number(d.m), fecha:d.f, descripcion:d.d.trim()})); closeModal(); toast('Ajuste guardado'); listo(); }catch(err){ toast('Error: '+errMsg(err)); } }); });
-    m.addEventListener('click', async ev=>{ const d=ev.target.closest('[data-delfm]'); if(!d) return; ev.preventDefault(); if(!await confirmBox('¿Eliminar este movimiento? Si generó un egreso en el flujo de caja, elimínalo también allí.')) return; try{ await q(T('fondo_movimientos').delete().eq('id',d.dataset.delfm)); toast('Movimiento eliminado'); listo(); }catch(err){ toast('Error: '+errMsg(err)); } }); };
   $('#fBody').addEventListener('click', async e=>{ const t=x=>e.target.closest(x); let b;
     if(b=t('[data-cv]')){ e.preventDefault(); detalleConvenio(D.C[b.dataset.cv], listo); }
     else if(b=t('[data-pago]')) formPago({depto:b.dataset.pago, listo});
@@ -1904,8 +2054,6 @@ VIEWS.finanzas = function(param){
     else if(t('#bPago')) formPago({listo});
     else if(t('#bMov')) formMov();
     else if(t('#bCargo')) formCargo({}, listo);
-    else if(t('#bFondo')) formFondo();
-    else if(b=t('[data-fondo]')) detalleFondo(fondos.find(f=>f.id===b.dataset.fondo), saldos.find(x=>x.fondo_id===b.dataset.fondo), fmov.filter(x=>x.fondo_id===b.dataset.fondo));
     else if(b=t('[data-rebajar]')){ e.preventDefault(); const c=cargos.find(x=>x.id===b.dataset.rebajar); const v=await askText('Nuevo monto (hoy '+clp(c.monto)+')', String(Math.round(c.monto))); if(v===null) return; const n=Number(String(v).replace(/[^0-9]/g,'')); if(!(n>=0&&n<Number(c.monto))){ toast('El nuevo monto debe ser menor que el actual'); return; } const mot=await askText('Motivo de la rebaja'); if(!mot) return; try{ await q(T('cargos').update({monto:n, motivo:mot.trim()}).eq('id',c.id)); toast('Cargo rebajado'); listo(); }catch(err){ toast('Error: '+errMsg(err)); } }
     else if(b=t('[data-anularc]')){ e.preventDefault(); const mot=await askText('Motivo de la anulación (condonación)'); if(!mot) return; try{ await q(T('cargos').update({estado:'anulado', motivo:mot.trim()}).eq('id',b.dataset.anularc)); toast('Cargo anulado'); listo(); }catch(err){ toast('Error: '+errMsg(err)); } }
     else if(b=t('[data-anular]')){ e.preventDefault(); const mot=await askText('Motivo de la anulación'); if(mot===null) return; try{ await q(T('pagos').update({anulado:true, anulado_motivo:mot}).eq('id',b.dataset.anular)); toast('Pago anulado'); listo(); }catch(err){ toast('Error: '+errMsg(err)); } }
