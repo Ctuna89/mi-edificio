@@ -20,6 +20,8 @@ alter table auth.users add column if not exists totp_respaldo text[] not null de
 alter table auth.users add column if not exists totp_paso bigint not null default 0;
 -- Contraseña de menos de 12 caracteres (de antes del mínimo actual): la app pide cambiarla
 alter table auth.users add column if not exists clave_corta boolean not null default false;
+-- La fijó la administración (la conoce): hasta que la persona la cambie, la app no abre con ella la llave del chat cifrado
+alter table auth.users add column if not exists clave_temporal boolean not null default false;
 -- Bloqueo por cuenta (contraseña o código equivocados), independiente de la dirección desde donde se intente
 alter table auth.users add column if not exists fallos int not null default 0;
 alter table auth.users add column if not exists bloqueo_hasta timestamptz;

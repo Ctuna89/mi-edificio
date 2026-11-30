@@ -274,14 +274,15 @@ const esHttps = req => (req.headers['x-forwarded-proto'] || '').split(',')[0].tr
 const ponerGalleta = (req, res, token, seg) => res.setHeader('Set-Cookie', `me_sesion=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seg}${esHttps(req) ? '; Secure' : ''}`);
 async function sesionDe(req) {
   const tk = galleta(req); if (!tk) return null;
-  const r = await db.query(`select u.id, u.email, u.clave_corta from auth.sesiones s join auth.users u on u.id = s.user_id where s.token_hash = $1 and s.expira > now()`, [sha(tk)]);
-  return r.rows[0] ? { user: { id: r.rows[0].id, email: r.rows[0].email, clave_corta: r.rows[0].clave_corta } } : null;
+  const r = await db.query(`select u.id, u.email, u.clave_corta, u.clave_temporal from auth.sesiones s join auth.users u on u.id = s.user_id where s.token_hash = $1 and s.expira > now()`, [sha(tk)]);
+  return r.rows[0] ? { user: { id: r.rows[0].id, email: r.rows[0].email, clave_corta: r.rows[0].clave_corta, clave_temporal: r.rows[0].clave_temporal } } : null;
 }
 async function abrirSesion(req, res, user) {
   const tk = crypto.randomBytes(32).toString('base64url');
   await db.query(`insert into auth.sesiones (token_hash, user_id, expira, confirmado_at) values ($1, $2, now() + make_interval(days => $3), now())`, [sha(tk), user.id, SESION_DIAS]);   // recién entró: cuenta como confirmación
   ponerGalleta(req, res, tk, SESION_DIAS * 86400);
-  return { user: { id: user.id, email: user.email } };
+  const f = (await db.query(`select clave_corta, clave_temporal from auth.users where id = $1`, [user.id])).rows[0] || {};
+  return { user: { id: user.id, email: user.email, clave_corta: !!f.clave_corta, clave_temporal: !!f.clave_temporal } };
 }
 // ---------- Verificación en dos pasos (TOTP, RFC 6238: 30 s, 6 dígitos, SHA-1, compatible con cualquier app) ----------
 const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -374,7 +375,7 @@ const AUTH = {
   async salir(req, res) { const tk = galleta(req); if (tk) await db.query(`delete from auth.sesiones where token_hash = $1`, [sha(tk)]); ponerGalleta(req, res, '', 0); return null; },
   async clave(req, res, { clave }, ses) {
     if (!ses) throw new Fallo('Debes iniciar sesión', 401); validarClave(clave); await exigirConfirmacion(req);
-    await db.query(`update auth.users set clave = $1, clave_corta = false where id = $2`, [await cifrar(clave), ses.user.id]);
+    await db.query(`update auth.users set clave = $1, clave_corta = false, clave_temporal = false where id = $2`, [await cifrar(clave), ses.user.id]);
     await db.query(`delete from auth.sesiones where user_id = $1 and token_hash <> $2`, [ses.user.id, sha(galleta(req))]);
     return null;
   },
@@ -409,7 +410,7 @@ const AUTH = {
     const ok = await como(ses.user.id, tx => tx.query(`select public.es_admin() and exists (select 1 from public.usuarios where id = $1 and edificio_id = public.mi_edificio()) as ok`, [uid]));
     if (!ok.rows[0]?.ok) throw new Fallo('Solo la administración puede restablecer contraseñas', 403);
     await exigirConfirmacion(req);
-    await db.query(`update auth.users set clave = $1, clave_corta = false, fallos = 0, bloqueo_hasta = null where id = $2`, [await cifrar(clave), uid]);
+    await db.query(`update auth.users set clave = $1, clave_corta = false, clave_temporal = true, fallos = 0, bloqueo_hasta = null where id = $2`, [await cifrar(clave), uid]);
     await db.query(`delete from auth.sesiones where user_id = $1`, [uid]);
     return null;
   },
@@ -493,7 +494,7 @@ async function consultar(uid, q) {
   if (!TABLAS.has(q.t)) throw new Fallo('Tabla no válida');
   const T = 'public.' + ident(q.t), P = [], p = v => { P.push(JSON.stringify(v)); return '$' + P.length + '::jsonb'; };
   const filas = Array.isArray(q.p) ? q.p : q.p ? [q.p] : [];
-  const cols = filas.length ? Object.keys(filas[0]) : [];
+  const cols = [...new Set(filas.flatMap(f => Object.keys(f || {})))];   // la unión de las columnas de todas las filas (como supabase-js)
   const filtros = (q.f || []).map(([k, op, v]) => {
     const c = ident(k), tip = x => `(jsonb_populate_record(null::${T}, ${p({ [k]: x })})).${c}`;
     if (op === 'is' || (op === 'eq' && v === null)) return v === null ? `${c} is null` : `${c} is ${v === true ? 'true' : v === false ? 'false' : 'null'}`;
@@ -784,6 +785,7 @@ const diaLocal = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2,
 async function tareas() {
   try {
     const r = await db.query(`select privado.revisar_estacionamientos() as n`); if (r.rows[0].n > 0) difundir();
+    await db.query(`select privado.recordar_mantenciones()`);
     await db.query(`delete from auth.sesiones where expira < now()`);
     const hoy = new Date(); const dia = diaLocal(hoy);
     if (dia !== CFG.diarioHecho && hoy.getHours() >= horaDiaria()) {

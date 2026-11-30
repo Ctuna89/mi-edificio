@@ -159,6 +159,9 @@ const MODULES = [
   {id:'incidencias', ic:'🛠️', t:'Incidencias', d:'Reportar problemas', roles:['residente','propietario','conserje','comite','admin']},
   {id:'mensajes', ic:'💬', t:'Mensajes', d:'Conserjería, comité, administración', roles:['residente','propietario','conserje','comite','admin']},
   {id:'comunicados', ic:'📣', t:'Comunicados', d:'Avisos de la comunidad', roles:['residente','propietario','conserje','comite','admin','mantencion']},
+  {id:'chat', ic:'🗨️', t:'Comunidad', d:'Chat de los vecinos (el comité decide si participan la administración y la conserjería)', roles:['residente','propietario','comite','admin','conserje']},
+  {id:'mercado', ic:'🛍️', t:'Vecinos', d:'Avisos entre vecinos: venta, regalo, busco, servicios y préstamos', roles:['residente','propietario','comite','admin','conserje']},
+  {id:'tecnicos', ic:'🧑‍🔧', t:'Técnicos', d:'Gasfíter, electricista y otros recomendados por los vecinos', roles:['residente','propietario','comite','admin','conserje']},
   {id:'encuestas', ic:'🗳️', t:'Encuestas', d:'Votaciones de la comunidad', roles:['residente','propietario','comite','admin']},
   {id:'encomiendas', ic:'📦', t:'Encomiendas', d:'Paquetes recibidos', roles:['residente','propietario','conserje','admin']},
   {id:'visitas', ic:'🚪', t:'Visitas', d:'Anunciar y registrar', roles:['residente','propietario','conserje','admin']},
@@ -184,7 +187,7 @@ const MODULES = [
 const MOD_BASICOS=['inicio','perfil','admin','gastos','finanzas'];
 const modEstado=id=>MOD_BASICOS.includes(id)?'on':((S.cfg?.modulos||{})[id]||'on');
 const modAbierto=(id,r=role())=>{ const e=modEstado(id); return e==='on'||(e==='personal'&&['conserje','comite','admin','mantencion'].includes(r)); };
-const puedeVer=(m,r=role())=>m.roles.includes(r)&&modAbierto(m.id,r);
+const puedeVer=(m,r=role())=>m.roles.includes(r)&&modAbierto(m.id,r)&&(m.id!=='chat'||enChat(r));
 const BOTTOM = { residente:['inicio','gastos','reservas','incidencias','mensajes'], propietario:['inicio','gastos','reservas','incidencias','mensajes'], conserje:['inicio','rondas','incidencias','encomiendas','mensajes'], comite:['inicio','gastos','incidencias','mensajes','mantencion'], admin:['inicio','incidencias','mensajes','mantencion','admin'], mantencion:['inicio','mantencion','comunicados','perfil'] };
 
 // ---------- notificaciones push ----------
@@ -222,7 +225,7 @@ async function boot(){
   S.session=session; S.uid=session?.user?.id||null;
   S.uid? start() : viewAuth();
 }
-async function salir(){ try{ await pushDesactivar(); }catch(e){} lsSet('verComo',null); return sb.auth.signOut(); }
+async function salir(){ try{ await pushDesactivar(); }catch(e){} try{ await olvidarLlaveChat(); }catch(e){} lsSet('verComo',null); return sb.auth.signOut(); }
 function teardown(){ URLS.clear(); clearViewSubs(); S.globalSubs.forEach(u=>{try{u();}catch(e){}}); S.globalSubs=[]; S.ready=false; S.cfgLoaded=false; S.meLoaded=false; S.cfg=null; S.me=null; S.users={}; S.unidades={}; S.empresas={}; S.activos={}; S.estac={}; }
 function clearViewSubs(){ S.viewSubs.forEach(u=>{ try{u();}catch(e){} }); S.viewSubs=[]; }
 
@@ -235,8 +238,8 @@ function viewAuth(mode='login', msg=''){
   : `<h3>Recuperar contraseña</h3><form id="fAuth"><label class="f"><span>Correo</span><input type="email" name="email" required></label><button class="btn full">Enviar enlace</button></form><div class="links"><a href="#" data-m="login">Volver</a></div>`}</div></div>`);
   $$('[data-m]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault(); viewAuth(a.dataset.m);}));
   $('#fAuth')?.addEventListener('submit', async e=>{ e.preventDefault(); const d=formData(e.target); const b=$('button',e.target); busy(b,true,'Un momento…'); $('#authErr').innerHTML=''; try{
-    if(mode==='login'){ const r=await q(sb.auth.signInWithPassword({email:d.email.trim(), password:d.pass})); if(r?.mfa){ pedirCodigo(c=>q(sb.local.dosPasos.verificar(r.mfa.desafio,c)), ()=>viewAuth()); return; } }
-    else if(mode==='registro'){ const r=await q(sb.auth.signUp({email:d.email.trim(), password:d.pass, options:{emailRedirectTo:location.origin+location.pathname}})); if(!r.session){ viewAuth('login','Cuenta creada. Revisa tu correo para confirmarla y luego inicia sesión.'); return; } }
+    if(mode==='login'){ const r=await q(sb.auth.signInWithPassword({email:d.email.trim(), password:d.pass})); E2E.passPend=d.pass; if(r?.mfa){ pedirCodigo(c=>q(sb.local.dosPasos.verificar(r.mfa.desafio,c)), ()=>viewAuth()); return; } }
+    else if(mode==='registro'){ const r=await q(sb.auth.signUp({email:d.email.trim(), password:d.pass, options:{emailRedirectTo:location.origin+location.pathname}})); if(r.session) E2E.passPend=d.pass; if(!r.session){ viewAuth('login','Cuenta creada. Revisa tu correo para confirmarla y luego inicia sesión.'); return; } }
     else { await q(sb.auth.resetPasswordForEmail(d.email.trim(),{redirectTo:location.origin+location.pathname+'#perfil'})); viewAuth('login','Si el correo existe, recibirás un enlace para cambiar la contraseña.'); return; }
   }catch(err){ $('#authErr').innerHTML=`<div class="err">${esc(traducirAuth(errMsg(err)))}</div>`; busy(b,false); } });
 }
@@ -286,8 +289,10 @@ async function start(){
 const selUnidad=id=>(S.misUnidades||[]).length>1&&['residente','propietario'].includes(S.me?.rol)?`<select id="${id}" aria-label="Unidad" style="width:auto;padding:6px 8px;font-size:12px">${S.misUnidades.map(x=>`<option value="${esc(x.depto)}" ${x.depto===S.me.depto?'selected':''}>Depto ${esc(x.depto)}${x.rol==='propietario'?'':' (residente)'}</option>`).join('')}</select>`:'';
 async function cambiarUnidad(d){ try{ await q(sb.rpc('cambiar_unidad',{p_depto:d})); S.usersW?.reload(); toast('Unidad '+d); }catch(err){ toast(errMsg(err)); } }
 function meKey(){ const m=S.me||{}; return [m.edificio_id,m.rol,m.estado,m.nombre,m.depto,m.empresa_id].join('|'); }
-function cfgKey(){ const c=S.cfg||{}; return [c.id,c.nombre,c.direccion,c.logo,c.color,JSON.stringify(c.espacios||[]),JSON.stringify(c.medidores||[]),JSON.stringify(c.modulos||{})].join('|'); }
-function gate(){ if(S.ready) return; if(!S.cfgLoaded || !S.meLoaded) return; S.ready=true; routeNow(); pushSync(); limpiarArchivos(); }
+function cfgKey(){ const c=S.cfg||{}; return [c.id,c.nombre,c.direccion,c.logo,c.color,JSON.stringify(c.espacios||[]),JSON.stringify(c.medidores||[]),JSON.stringify(c.modulos||{}),JSON.stringify(c.comunidad||{})].join('|'); }
+function gate(){ if(S.ready) return; if(!S.cfgLoaded || !S.meLoaded) return; S.ready=true; routeNow(); pushSync(); limpiarArchivos();
+  // con la contraseña con que se acaba de entrar se abre (o se crea) la llave del chat cifrado; luego se olvida
+  if(E2E.passPend){ const p=E2E.passPend; E2E.passPend=null; E2E.preparando=prepararLlaveChat(p).catch(e=>console.warn('llave del chat', e)).finally(()=>{ E2E.preparando=null; }); } }
 // Borra del bucket los archivos de filas eliminadas por plazo de conservación (solo administración)
 async function limpiarArchivos(){ try{ if(realRole()!=='admin' || S.me.estado!=='activo') return; const rows=await q(T('archivos_por_borrar').select('id,path').limit(500)); if(!rows.length) return; await sb.storage.from('fotos').remove(rows.map(r=>r.path)); await q(T('archivos_por_borrar').delete().in('id',rows.map(r=>r.id))); }catch(e){ console.warn('limpiarArchivos',e); } }
 
@@ -454,7 +459,10 @@ VIEWS.perfil = function(){
   $('#bDatos').addEventListener('click', async e=>{ busy(e.target,true,'Preparando…'); try{ await descargarMisDatos(); }catch(err){ toast(errMsg(err)); } busy(e.target,false); });
   $('#bBaja').addEventListener('click', async()=>{ if(!await confirmBox('Se borrarán tu nombre, teléfono y unidad, y perderás el acceso. Lo que hayas escrito (mensajes, incidencias) quedará sin tu nombre. Esta acción no se puede deshacer. ¿Eliminar tu cuenta?')) return; try{ await q(sb.rpc('eliminar_mi_cuenta')); toast('Cuenta eliminada'); await salir(); }catch(err){ toast(errMsg(err)); } });
   $('#fP').addEventListener('submit', async e=>{ e.preventDefault(); const d=formData(e.target); try{ await q(T('usuarios').update({nombre:d.nombre.trim(), telefono:d.telefono.trim()}).eq('id',S.uid)); toast('Guardado'); }catch(err){ toast(errMsg(err)); } });
-  $('#fPw').addEventListener('submit', async e=>{ e.preventDefault(); try{ await q(sb.auth.updateUser({password:$('[name=pw]',e.target).value})); toast('Contraseña actualizada'); e.target.reset(); }catch(err){ toast(errMsg(err)); } });
+  $('#fPw').addEventListener('submit', async e=>{ e.preventDefault(); const nueva=$('[name=pw]',e.target).value; try{ await q(sb.auth.updateUser({password:nueva})); toast('Contraseña actualizada'); e.target.reset();
+    const temporal=!!S.session?.user?.clave_temporal; if(S.session?.user) S.session.user.clave_temporal=false;
+    // la llave del chat cifrado queda protegida por la contraseña nueva (si era temporal, se abre o se crea con la nueva)
+    await recifrarLlaveChat(nueva); if(temporal&&!await llaveLocal()) await prepararLlaveChat(nueva).catch(()=>{}); }catch(err){ toast(errMsg(err)); } });
   $('#out').addEventListener('click',()=>salir());
 };
 
@@ -568,6 +576,7 @@ VIEWS.inicio = function(){
   setMain(`<h1>Hola, ${esc(S.me.nombre.split(' ')[0])}</h1>
   ${setupPend?`<div class="note">Falta terminar la configuración inicial del edificio. <a href="#" id="bWizHome">Continuar con el asistente</a></div>`:''}
   ${PUSH_KEY&&pushOk()&&Notification.permission==='default'?`<div class="info">🔔 <a href="#perfil">Activa las notificaciones</a> para enterarte de encomiendas, mensajes y aprobaciones.</div>`:''}
+  ${S.session?.user?.clave_temporal?'<div class="note">🔑 La administración restableció tu contraseña. <a href="#perfil">Cámbiala en Mi cuenta</a> por una que solo tú conozcas.</div>':''}
   ${S.session?.user?.clave_corta?'<div class="note">🔑 Tu contraseña tiene menos de 12 caracteres. Por seguridad, <a href="#perfil">cámbiala en Mi cuenta</a> por una más larga.</div>':''}
   <div id="homeVer"></div><div id="homeTun"></div><div id="homeResp"></div>
   <div id="homeEstado"></div>
@@ -584,6 +593,7 @@ VIEWS.inicio = function(){
   watch('comunicados', ()=>q(T('comunicados').select('*').order('ts',{ascending:false}).limit(3)), rows=>{ const el=$('#homeCom'); if(!el) return; el.innerHTML = rows.length? rows.map(c=>`<div class="item static"><div class="hd"><b>${esc(c.titulo)}</b><span class="muted small">${fmtDate(c.ts)}</span></div><div class="small" style="margin-top:4px">${esc(c.cuerpo).slice(0,160)}${c.cuerpo.length>160?'…':''}</div></div>`).join('') : '<div class="empty">Sin comunicados aún</div>'; });
   const badge=(id,n)=>{ const t=$(`[data-tile="${id}"]`); if(!t) return; let b=$('.badge',t); if(n>0){ if(!b){b=document.createElement('span');b.className='badge';t.appendChild(b);} b.textContent=n; } else b?.remove(); };
   const count=(table,build,id)=>watch(table, ()=>build().then(r=>r.length), n=>badge(id,n), {silent:true});
+  if(enChat(r)&&modAbierto('chat')) count('chat_mensajes', ()=>q(T('chat_mensajes').select('id,uid,sistema').gt('ts', chatVisto()||'1970-01-01T00:00:00Z').order('ts',{ascending:false}).limit(99)).then(x=>x.filter(m=>m.uid!==S.uid&&!m.sistema)), 'chat');
   if(['residente','propietario'].includes(r)){
     count('encomiendas', ()=>q(T('encomiendas').select('id').eq('depto',myDepto()).eq('entregado',false)), 'encomiendas');
     count('conversaciones', ()=>q(T('conversaciones').select('id').eq('depto',myDepto()).eq('no_leido_residente',true)), 'mensajes');
@@ -2039,7 +2049,7 @@ VIEWS.comunicados = function(){
   watch(['comunicados','comunicado_lecturas'], async()=>{ const [a,b]=await Promise.all([q(T('comunicados').select('*').order('ts',{ascending:false}).limit(100)), q(T('comunicado_lecturas').select('*')).catch(()=>[])]); return {a,b}; }, ({a,b})=>{ docs=a; lec=b; const el=$('#cList'); if(!el) return;
     el.innerHTML=docs.map(c=>{ const ls=lec.filter(x=>x.comunicado_id===c.id), mio=ls.find(x=>x.uid===S.uid), deps=new Set(ls.filter(x=>x.depto&&(!c.importante||x.confirmado)).map(x=>x.depto));
       return `<div class="item static" ${c.importante&&resid&&!mio?.confirmado?'style="border-color:var(--er)"':''}><div class="hd"><b>${esc(c.titulo)}</b><span class="row" style="gap:4px">${c.importante?'<span class="pill er">Importante</span>':''}<span class="muted small">${fmtDate(c.ts)}</span></span></div><div style="margin-top:6px;white-space:pre-wrap">${esc(c.cuerpo)}</div>
-        <div class="meta">${esc(ROLES[c.rol]||'')} · ${esc(userName(c.uid))}${c.adjunto?` · <a data-f="${esc(c.adjunto)}" target="_blank">Adjunto</a>`:''}${c.por_correo?' · enviado por correo':''}${puede?` · <a href="#" data-ed="${c.id}">Editar</a> · <a href="#" data-del="${c.id}">Eliminar</a>`:''}</div>
+        <div class="meta">${esc(ROLES[c.rol]||'')}${c.uid?' · '+esc(userName(c.uid)):' · aviso automático'}${c.adjunto?` · <a data-f="${esc(c.adjunto)}" target="_blank">Adjunto</a>`:''}${c.por_correo?' · enviado por correo':''}${puede?` · <a href="#" data-ed="${c.id}">Editar</a> · <a href="#" data-del="${c.id}">Eliminar</a>`:''}</div>
         ${puede?`<div class="row acc"><button class="btn sec sm" data-lec="${c.id}">${c.importante?'Confirmado':'Leído'} por ${deps.size} de ${nUnid()} unidades</button></div>`:''}
         ${resid&&c.importante?(mio?.confirmado?`<div class="small muted" style="margin-top:6px">✓ Confirmaste la lectura el ${fmtDate(mio.ts)}</div>`:`<div class="row acc"><button class="btn sm" data-ok="${c.id}">Lo leí</button></div>`):''}</div>`; }).join('')||'<div class="empty">Sin comunicados</div>';
     // quien abre la lista deja registrada la lectura (una vez por comunicado)
@@ -2299,30 +2309,488 @@ function registrarActivo(id, viaNFC){
   $('#fR',m).addEventListener('submit', async e=>{ e.preventDefault(); const b=$('#sR',m); busy(b,true); const d=formData(e.target); try{ const f=$('[name=foto]',m).files[0]; const rq=req.find(x=>x.tipo===d.tipo); if(rq?.fotoObligatoria&&!f){ toast('Este registro requiere foto'); busy(b,false); return; } const foto=f?await uploadImage(f,'rondas'):''; await q(T('registros').insert({activo_id:id, tipo:d.tipo, valor:d.valor||'', nota:d.nota.trim(), foto, uid:S.uid, via_nfc:!!viaNFC})); closeModal(); toast('Registrado'); }catch(err){ toast('Error: '+errMsg(err)); busy(b,false); } });
 }
 
+// CALENDARIO DE MANTENCIONES: mes o semana, con las órdenes programadas o agendadas, el plan preventivo proyectado
+// y los vencimientos de contratos. Se arrastra una orden (o una mantención del plan) a otro día para programarla.
+const CAL={ref:null, ocultas:new Set()};
+const CAL_COLORES=['#2563eb','#16a34a','#d97706','#9333ea','#db2777','#0891b2','#65a30d','#dc2626'];
+const OT_MOVIBLE=['asignada','aceptada','agendada'];
+const ymdOf=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const deYmd=s=>{ const [y,m,d]=String(s).slice(0,10).split('-').map(Number); return new Date(y,m-1,d); };
+const masDias=(d,n)=>{ const x=new Date(d); x.setDate(x.getDate()+n); return x; };
+function prefCal(k,v){ try{ if(v===undefined) return localStorage.getItem('calMant.'+k); localStorage.setItem('calMant.'+k,v); }catch(e){ return null; } }
+function colorEmpresa(id){ const emps=Object.values(S.empresas).sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre))); const i=emps.findIndex(e=>e.id===id); return i<0?'#64748b':CAL_COLORES[i%CAL_COLORES.length]; }
+function eventosCal(docs, contratos, desde, hasta){
+  const hoy=todayStr(), emp=role()==='mantencion', ev=[], sin=[];
+  for(const o of docs){ if(o.estado==='rechazada') continue; const f=o.fecha_agendada||o.fecha_programada;
+    const base={tipo:'ot', id:o.id, titulo:o.titulo, empresa_id:o.empresa_id||'', o};
+    if(!f){ if(o.estado!=='aprobada') sin.push(base); continue; }
+    if(f<desde||f>hasta) continue;
+    ev.push({...base, fecha:f, hora:o.fecha_agendada?(o.hora_agendada||''):'', conf:!!o.fecha_agendada, hecha:o.estado==='aprobada', atrasada:f<hoy&&!['aprobada','cierre_tecnico'].includes(o.estado)});
+  }
+  if(!emp){
+    for(const a of Object.values(S.activos)){ const n=Number(a.plan_dias)||0; if(n<=0) continue;
+      const abierta=docs.find(o=>o.preventiva&&o.activo_id===a.id&&!['aprobada','rechazada'].includes(o.estado));
+      // con una orden preventiva abierta, el plan sigue desde ella; si no, desde la última mantención (o hoy)
+      let prox=abierta?masDias(deYmd(abierta.fecha_agendada||abierta.fecha_programada||hoy),n):a.ultima_mantencion?masDias(deYmd(a.ultima_mantencion),n):deYmd(hoy);
+      let desdeAtraso=''; if(!abierta&&ymdOf(prox)<hoy){ desdeAtraso=ymdOf(prox); prox=deYmd(hoy); }
+      for(let i=0;i<60&&ymdOf(prox)<=hasta;i++,prox=masDias(prox,n)){ const f=ymdOf(prox); if(f>=desde) ev.push({tipo:'plan', id:a.id+':'+f, activo:a, titulo:a.nombre, empresa_id:a.empresa_id||'', fecha:f, atrasada:i===0&&!!desdeAtraso, desdeAtraso:i===0?desdeAtraso:''}); }
+    }
+    for(const c of contratos){ if(c.terminado||!c.hasta||c.hasta<desde||c.hasta>hasta) continue; ev.push({tipo:'contrato', id:c.id, titulo:'Vence: '+c.titulo, empresa_id:'contratos', fecha:c.hasta, c}); }
+  }
+  return {ev, sin};
+}
+function puedeMoverEv(x){ const emp=role()==='mantencion';
+  if(x.tipo==='plan') return isAdmin();
+  if(x.tipo!=='ot'||!OT_MOVIBLE.includes(x.o.estado)) return false;
+  return isAdmin()||(emp&&x.o.empresa_id===S.me.empresa_id&&x.o.estado!=='asignada'); }
+function chipCal(x){
+  const est=x.tipo==='ot'?(x.hecha?'hecha':x.conf?'conf':'prog'):x.tipo;
+  const ic={hecha:'✓',conf:'🔧',prog:'📅',plan:'↻',contrato:'📄'}[est];
+  const emp=x.tipo==='contrato'?'Contrato':(S.empresas[x.empresa_id]?.nombre||'Sin empresa');
+  const det={hecha:'Cerrada',conf:'Visita confirmada por la empresa',prog:'Programada, falta que la empresa confirme la visita',plan:'Plan preventivo: aún sin orden de trabajo',contrato:'Vencimiento de contrato'}[est];
+  return `<div class="cal-ev ${est} ${x.atrasada?'late':''}" style="--c:${x.tipo==='contrato'?'#64748b':colorEmpresa(x.empresa_id)}" data-ev="${esc(x.tipo+'|'+x.id)}" ${puedeMoverEv(x)?'draggable="true"':''} title="${esc(x.titulo+' · '+emp+' · '+det+(x.desdeAtraso?' · atrasada desde el '+fmtDay(x.desdeAtraso):''))}"><span class="ic">${ic}</span>${x.hora?`<b>${esc(x.hora)}</b> `:''}<span class="tx">${x.o?.aviso_residentes?'📣 ':''}${esc(x.titulo)}</span>${x.atrasada?'<span class="late-i" aria-label="atrasada">!</span>':''}</div>`;
+}
+async function programarOT(o, dia, hora, confirmar){
+  const hist=(a)=>[...(o.historial||[]),{ts:now(),uid:S.uid,accion:a}];
+  if(dia&&dia<todayStr()){ toast('Elige un día desde hoy'); return false; }
+  try{
+    if(isAdmin()&&confirmar&&dia){
+      await q(T('ot').update({fecha_programada:dia, fecha_agendada:dia, hora_agendada:hora||'', estado:'agendada', historial:hist('Visita confirmada por administración: '+fmtDay(dia)+(hora?' '+hora:''))}).eq('id',o.id));
+      toast('Visita confirmada'+(o.aviso_residentes?': se avisó a los residentes':'')); return true;
+    }
+    if(isAdmin()){
+      if((o.fecha_agendada||o.fecha_programada||'')===(dia||'')) return false;
+      const p={fecha_programada:dia||null, historial:hist(dia?'Programada para el '+fmtDay(dia):'Fecha programada quitada')};
+      if(o.fecha_agendada){ Object.assign(p,{fecha_agendada:null, hora_agendada:null}); if(o.estado==='agendada') p.estado='aceptada'; if(dia) p.historial=hist('Reprogramada para el '+fmtDay(dia)+': la empresa debe confirmar la visita'); }
+      await q(T('ot').update(p).eq('id',o.id));
+      toast(dia?(o.fecha_agendada?'Reprogramada: se avisó a la empresa para que confirme':'Programada para el '+fmtDay(dia)):'Sin fecha');
+    } else {
+      if(!dia) return false;
+      const h=hora??o.hora_agendada??'';
+      await q(T('ot').update({estado:'agendada', fecha_agendada:dia, hora_agendada:h, historial:hist('Visita agendada '+dia+(h?' '+h:''))}).eq('id',o.id));
+      toast('Visita agendada para el '+fmtDay(dia));
+    }
+    return true;
+  }catch(err){ toast('Error: '+errMsg(err)); return false; }
+}
+function nuevaPreventiva(a, dia){ return formOT({activo_id:a.id, empresa_id:a.empresa_id||'', titulo:'Mantención preventiva: '+a.nombre, descripcion:'Mantención preventiva programada (cada '+a.plan_dias+' días).', preventiva:true, fecha_programada:dia}); }
+function exportarIcs(ev, desde){
+  const e=s=>String(s||'').replace(/[\;,]/g,m=>'\\'+m).replace(/\r?\n/g,'\\n');
+  const stamp=new Date().toISOString().replace(/[-:]/g,'').slice(0,15)+'Z';
+  const L=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Mi Edificio//Mantenciones//ES','CALSCALE:GREGORIAN','X-WR-CALNAME:'+e('Mantenciones · '+(S.cfg?.nombre||'Mi Edificio'))];
+  for(const x of ev){ const d=x.fecha.replace(/-/g,'');
+    L.push('BEGIN:VEVENT','UID:'+x.tipo+'-'+String(x.id).replace(/[^a-z0-9-]/gi,'')+'@mi-edificio','DTSTAMP:'+stamp);
+    if(/^\d\d:\d\d/.test(x.hora||'')) L.push('DTSTART:'+d+'T'+x.hora.slice(0,5).replace(':','')+'00','DURATION:PT2H');
+    else L.push('DTSTART;VALUE=DATE:'+d,'DTEND;VALUE=DATE:'+ymdOf(masDias(deYmd(x.fecha),1)).replace(/-/g,''));
+    const emp=x.tipo==='contrato'?'':(S.empresas[x.empresa_id]?.nombre||'');
+    L.push('SUMMARY:'+e((x.tipo==='plan'?'Mantención preventiva: ':'')+x.titulo), 'DESCRIPTION:'+e([emp, x.tipo==='ot'&&!x.conf&&!x.hecha?'Por confirmar por la empresa':''].filter(Boolean).join(' · ')), 'END:VEVENT'); }
+  L.push('END:VCALENDAR');
+  descargar(new Blob([L.join('\r\n')+'\r\n'],{type:'text/calendar'}), 'mantenciones-'+desde+'.ics');
+}
+function drawCal(el, docs, contratos){
+  const adm=isAdmin(), emp=role()==='mantencion', hoy=todayStr();
+  const vista=prefCal('vista')||(innerWidth<700?'semana':'mes');
+  const ref=CAL.ref||deYmd(hoy);
+  let ini, fin, titulo;
+  if(vista==='mes'){ const p=new Date(ref.getFullYear(),ref.getMonth(),1), u=new Date(ref.getFullYear(),ref.getMonth()+1,0); ini=masDias(p,-((p.getDay()+6)%7)); fin=masDias(u,6-((u.getDay()+6)%7)); titulo=p.toLocaleDateString('es-CL',{month:'long',year:'numeric'}); titulo=titulo.charAt(0).toUpperCase()+titulo.slice(1); }
+  else { ini=masDias(ref,-((ref.getDay()+6)%7)); fin=masDias(ini,6); titulo='Semana del '+ini.toLocaleDateString('es-CL',{day:'numeric',month:'long'}); }
+  const desde=ymdOf(ini), hasta=ymdOf(fin);
+  const {ev,sin}=eventosCal(docs, contratos, desde, hasta);
+  const visible=x=>!CAL.ocultas.has(x.empresa_id);
+  const porDia={}; ev.filter(visible).forEach(x=>(porDia[x.fecha]=porDia[x.fecha]||[]).push(x));
+  Object.values(porDia).forEach(l=>l.sort((a,b)=>(a.hora||'99').localeCompare(b.hora||'99')||a.titulo.localeCompare(b.titulo)));
+  const dias=[]; for(let d=new Date(ini); d<=fin; d=masDias(d,1)) dias.push(ymdOf(d));
+  const MAX=vista==='mes'&&innerWidth>=700?3:99, mes=ref.getMonth();
+  const presentes=[...new Set(ev.concat(sin).map(x=>x.empresa_id))];
+  const ley=presentes.map(id=>`<button class="cal-ley-i ${CAL.ocultas.has(id)?'off':''}" data-ley="${esc(id)}" style="--c:${id==='contratos'?'#64748b':colorEmpresa(id)}" aria-pressed="${!CAL.ocultas.has(id)}">${esc(id==='contratos'?'Contratos':S.empresas[id]?.nombre||'Sin empresa')}</button>`).join('');
+  const sinV=sin.filter(visible);
+  el.innerHTML=`<div class="cal-bar"><div class="row" style="gap:6px;align-items:center"><button class="btn sec sm" data-cal="prev" aria-label="Anterior">‹</button><button class="btn sec sm" data-cal="hoy">Hoy</button><button class="btn sec sm" data-cal="next" aria-label="Siguiente">›</button><b class="cal-tit">${esc(titulo)}</b></div>
+    <div class="row" style="gap:6px;align-items:center"><div class="tabs" style="margin:0"><button data-vista="mes" class="${vista==='mes'?'on':''}">Mes</button><button data-vista="semana" class="${vista==='semana'?'on':''}">Semana</button></div><button class="btn sec sm" data-cal="ics" title="Para Outlook, Google Calendar o el calendario del teléfono">Exportar .ics</button></div></div>
+  ${ley?`<div class="cal-ley">${ley}</div>`:''}
+  <div class="cal-wrap ${sinV.length&&(adm||emp)?'con-sin':''}"><div class="cal ${vista}">
+    ${['Lun','Mar','Mié','Jue','Vie','Sáb','Dom'].map(d=>`<div class="cal-dow">${d}</div>`).join('')}
+    ${dias.map(d=>{ const l=porDia[d]||[], dt=deYmd(d); return `<div class="cal-dia ${d===hoy?'hoy':''} ${d<hoy?'pasado':''} ${vista==='mes'&&dt.getMonth()!==mes?'fuera':''}" data-dia="${d}"><div class="cal-n">${vista==='semana'?`<span class="cal-dsem">${dt.toLocaleDateString('es-CL',{weekday:'long'})}</span> `:''}${dt.getDate()}</div>${l.slice(0,MAX).map(chipCal).join('')}${l.length>MAX?`<button class="cal-mas" data-mas="${d}">+${l.length-MAX} más</button>`:''}</div>`; }).join('')}
+  </div>
+  ${sinV.length&&(adm||emp)?`<aside class="cal-sin" data-dia=""><b>Sin fecha (${sinV.length})</b><div class="small muted" style="margin:2px 0 8px">${adm?'Arrástralas a un día para programarlas':'Arrástralas a un día para agendar la visita'}</div>${sinV.map(chipCal).join('')}</aside>`:''}</div>
+  <div class="small muted cal-nota"><span class="cal-ev conf mini" style="--c:#64748b">🔧 confirmada</span> <span class="cal-ev prog mini" style="--c:#64748b">📅 programada, sin confirmar</span>${emp?'':' <span class="cal-ev plan mini" style="--c:#64748b">↻ plan preventivo</span>'} <span class="cal-ev hecha mini" style="--c:#64748b">✓ cerrada</span> · ${adm?'Arrastra para programar o toca un día para crear una orden.':emp?'Arrastra una orden aceptada para agendar la visita.':'Solo lectura.'}</div>`;
+  const todos=ev.concat(sin);
+  const abrir=key=>{ const x=todos.find(y=>y.tipo+'|'+y.id===key); if(!x) return;
+    if(x.tipo==='ot') return detalleOT(x.o);
+    if(x.tipo==='plan'){ if(adm) return nuevaPreventiva(x.activo, x.fecha>=hoy?x.fecha:hoy); return toast('Mantención preventiva de '+x.titulo+(x.desdeAtraso?', atrasada desde el '+fmtDay(x.desdeAtraso):', prevista para el '+fmtDay(x.fecha))); }
+    if(x.tipo==='contrato') location.hash='#proveedores--contratos'; };
+  const diaModal=d=>{ const l=porDia[d]||[]; const m=modal(`<h3>${esc(fmtDay(d))}</h3><div class="cal-lista">${l.map(chipCal).join('')||'<div class="empty">Nada programado</div>'}</div>${adm&&d>=hoy?`<button class="btn full" data-nueva style="margin-top:12px">+ Nueva orden para este día</button>`:''}`);
+    m.addEventListener('click',e=>{ const c=e.target.closest('[data-ev]'); if(c){ closeModal(); return abrir(c.dataset.ev); } if(e.target.closest('[data-nueva]')){ closeModal(); formOT({fecha_programada:d}); } }); };
+  el.onclick=e=>{
+    const c=e.target.closest('[data-cal]'); if(c){ const a=c.dataset.cal; if(a==='ics') return exportarIcs(ev.filter(visible), desde);
+      CAL.ref=a==='hoy'?null:vista==='mes'?new Date(ref.getFullYear(),ref.getMonth()+(a==='next'?1:-1),1):masDias(ref,a==='next'?7:-7); return drawCal(el,docs,contratos); }
+    const v=e.target.closest('[data-vista]'); if(v){ prefCal('vista',v.dataset.vista); return drawCal(el,docs,contratos); }
+    const l=e.target.closest('[data-ley]'); if(l){ const id=l.dataset.ley; CAL.ocultas.has(id)?CAL.ocultas.delete(id):CAL.ocultas.add(id); return drawCal(el,docs,contratos); }
+    const x=e.target.closest('[data-ev]'); if(x&&!(vista==='mes'&&innerWidth<700&&x.closest('.cal'))) return abrir(x.dataset.ev);
+    const m=e.target.closest('[data-mas]'); if(m) return diaModal(m.dataset.mas);
+    const d=e.target.closest('.cal-dia'); if(d&&((porDia[d.dataset.dia]||[]).length||(adm&&d.dataset.dia>=hoy))) return diaModal(d.dataset.dia);
+  };
+  // arrastrar y soltar (computador); en el teléfono se programa desde el detalle de la orden
+  el.ondragstart=e=>{ const x=e.target.closest('[data-ev][draggable]'); if(!x) return; e.dataTransfer.setData('text/plain',x.dataset.ev); e.dataTransfer.effectAllowed='move'; x.classList.add('arrastrando'); };
+  el.ondragend=e=>{ e.target.closest?.('[data-ev]')?.classList.remove('arrastrando'); $$('.cal-drop',el).forEach(z=>z.classList.remove('cal-drop')); };
+  el.ondragover=e=>{ const z=e.target.closest('[data-dia]'); if(!z||(z.dataset.dia&&z.dataset.dia<hoy)||(!z.dataset.dia&&!adm)) return; e.preventDefault(); $$('.cal-drop',el).forEach(y=>y!==z&&y.classList.remove('cal-drop')); z.classList.add('cal-drop'); };
+  el.ondrop=async e=>{ const z=e.target.closest('[data-dia]'); if(!z) return; e.preventDefault(); z.classList.remove('cal-drop'); const key=e.dataTransfer.getData('text/plain'); const x=todos.find(y=>y.tipo+'|'+y.id===key); if(!x||!puedeMoverEv(x)) return;
+    const dia=z.dataset.dia; if(x.tipo==='plan') return dia?nuevaPreventiva(x.activo, dia):null;
+    if(await programarOT(x.o, dia)){ Object.assign(x.o, adm?{fecha_programada:dia||null, ...(x.o.fecha_agendada?{fecha_agendada:null,hora_agendada:null}:{})}:{fecha_agendada:dia, estado:'agendada'}); drawCal(el,docs,contratos); } };
+}
+
+// ---------- Comunidad: chat de los vecinos, avisos entre vecinos y técnicos recomendados ----------
+// Participan del chat residentes, propietarios y comité; la administración y la conserjería solo si el comité las invita
+const enChat=(r=role())=>['residente','propietario','comite'].includes(r)||(r==='admin'&&!!S.cfg?.comunidad?.admin_en_chat)||(r==='conserje'&&!!S.cfg?.comunidad?.conserjeria_en_chat);
+const chatVistoKey=()=>'chatVisto.'+(S.cfg?.id||'')+'.'+(S.uid||'');
+function chatVisto(ts){ try{ if(ts===undefined) return localStorage.getItem(chatVistoKey())||''; localStorage.setItem(chatVistoKey(),ts); }catch(e){ return ''; } }
+const linkify=t=>t.replace(/https:\/\/[^\s<]+/g,u=>`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`);
+// Teléfonos móviles chilenos: enlace para llamar y para WhatsApp
+const telLinks=t=>t.replace(/(?:\+?56[\s-]?)?9[\s-]?\d{4}[\s-]?\d{4}/g,m0=>{ const d=m0.replace(/\D/g,''); const n=d.startsWith('56')?d:'56'+d; return `<a href="tel:+${n}">${m0}</a> · <a href="https://wa.me/${n}" target="_blank" rel="noopener noreferrer">WhatsApp</a>`; });
+
+// ---------- Cifrado de extremo a extremo del chat ----------
+// Cada cuenta tiene un par de llaves ECDH P-256. La privada se usa desde este navegador (IndexedDB, no exportable) y,
+// para abrirla en otros equipos, se guarda en el servidor cifrada (AES-256-GCM) con una llave derivada de la
+// contraseña de la cuenta (PBKDF2-SHA-256, 600.000 iteraciones, sal propia): el servidor nunca la ve descifrada.
+// El chat tiene una llave común por versión (AES-256-GCM), que cada participante recibe cifrada para su llave pública
+// (ECDH + HKDF). Mensajes y fotos se cifran con ella; el servidor solo guarda texto cifrado.
+const E2E={ ITER:600000, claves:{}, priv:null, pub:null, K:null, uid:null, passPend:null, estado:null };
+const u8=b=>new Uint8Array(b);
+const aB64=b=>{ const a=u8(b); let s=''; for(let i=0;i<a.length;i+=0x8000) s+=String.fromCharCode.apply(null,a.subarray(i,i+0x8000)); return btoa(s); };
+const deB64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const TXT=new TextEncoder();
+const e2eOk=()=>!!(window.crypto?.subtle&&window.indexedDB);
+function idbAbrir(){ return new Promise((res,rej)=>{ const r=indexedDB.open('mi-edificio-chat',2); r.onupgradeneeded=()=>{ if(!r.result.objectStoreNames.contains('llaves')) r.result.createObjectStore('llaves'); }; r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
+async function idbLeer(k){ const db=await idbAbrir(); return new Promise((res,rej)=>{ const r=db.transaction('llaves').objectStore('llaves').get(k); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
+async function idbGuardar(k,v){ const db=await idbAbrir(); return new Promise((res,rej)=>{ const tx=db.transaction('llaves','readwrite'), st=tx.objectStore('llaves'); v===undefined?st.delete(k):st.put(v,k); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); }); }
+async function derivarK(pass, sal, iter){
+  const base=await crypto.subtle.importKey('raw', TXT.encode(pass), 'PBKDF2', false, ['deriveKey']);
+  const s=new Uint8Array([...TXT.encode('mi-edificio/chat/v1|'), ...sal]);   // separa este uso de cualquier otro de la contraseña
+  return crypto.subtle.deriveKey({name:'PBKDF2', hash:'SHA-256', salt:s, iterations:iter}, base, {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']);
+}
+const huellaTxt=h=>String(h||'').match(/.{1,4}/g)?.join(' ')||'';
+async function guardarLlaveLocal(pkcs8, pub, K){
+  const priv=await crypto.subtle.importKey('pkcs8', pkcs8, {name:'ECDH', namedCurve:'P-256'}, false, ['deriveBits']);
+  Object.assign(E2E,{priv, pub, K, uid:S.uid, claves:{}});
+  await idbGuardar(S.uid, {priv, pub, K});
+}
+async function cifrarPrivada(pkcs8, pass){ const sal=crypto.getRandomValues(new Uint8Array(16)), iv=crypto.getRandomValues(new Uint8Array(12)), K=await derivarK(pass, sal, E2E.ITER);
+  return {K, fila:{privada:aB64(await crypto.subtle.encrypt({name:'AES-GCM', iv}, K, pkcs8)), iv:aB64(iv), sal:aB64(sal), iter:E2E.ITER}}; }
+async function crearLlaveChat(pass, existia){
+  const kp=await crypto.subtle.generateKey({name:'ECDH', namedCurve:'P-256'}, true, ['deriveBits']);
+  const pk=await crypto.subtle.exportKey('pkcs8', kp.privateKey), pub=aB64(await crypto.subtle.exportKey('raw', kp.publicKey));
+  const {K, fila}=await cifrarPrivada(pk, pass);
+  await q(existia?T('chat_llaves').update({publica:pub, ...fila}).eq('uid',S.uid):T('chat_llaves').insert({uid:S.uid, publica:pub, ...fila}));
+  await guardarLlaveLocal(pk, pub, K);
+}
+// Con la contraseña con que se acaba de entrar: abre la llave guardada o, si no hay (o esa contraseña no la abre,
+// porque se restableció), crea una nueva. Una contraseña fijada por la administración no se usa.
+async function prepararLlaveChat(pass, {crearSiFalla=true, verificar=false}={}){
+  if(!e2eOk()||!S.uid||S.session?.user?.clave_temporal) return false;
+  const fila=await q(T('chat_llaves').select('*').eq('uid',S.uid).maybeSingle());
+  if(fila){ const K=await derivarK(pass, deB64(fila.sal), fila.iter);
+    // solo si la contraseña no la descifra se crea otra; cualquier otro error se informa y la llave no se toca
+    const pk=await crypto.subtle.decrypt({name:'AES-GCM', iv:deB64(fila.iv)}, K, deB64(fila.privada)).catch(()=>null);
+    if(pk){ await guardarLlaveLocal(pk, fila.publica, K); return true; }
+    if(!crearSiFalla) return false; }
+  if(verificar) await verificarClave(pass);   // sin llave previa, la contraseña escrita a mano se comprueba antes de usarla
+  await crearLlaveChat(pass, !!fila); return true;
+}
+async function llaveLocal(){
+  if(E2E.priv&&E2E.uid===S.uid) return true;
+  const x=e2eOk()?await idbLeer(S.uid).catch(()=>null):null; if(!x) return false;
+  Object.assign(E2E,{priv:x.priv, pub:x.pub, K:x.K, uid:S.uid, claves:{}}); return true;
+}
+// Al cambiar la contraseña: la misma llave queda cifrada con la nueva (no se pierden los mensajes)
+async function recifrarLlaveChat(nueva){
+  if(!e2eOk()) return; try{
+    const fila=await q(T('chat_llaves').select('*').eq('uid',S.uid).maybeSingle()); if(!fila) return;
+    let pk=null;
+    if(await llaveLocal()) pk=await crypto.subtle.decrypt({name:'AES-GCM', iv:deB64(fila.iv)}, E2E.K, deB64(fila.privada)).catch(()=>null);
+    if(!pk){ const ant=await pedirClave('Escribe tu contraseña anterior para que el chat cifrado siga abriéndose con la nueva. Si no la recuerdas, deja en blanco: se creará una llave nueva y no podrás leer los mensajes anteriores.');
+      if(ant) pk=await derivarK(ant, deB64(fila.sal), fila.iter).then(K=>crypto.subtle.decrypt({name:'AES-GCM', iv:deB64(fila.iv)}, K, deB64(fila.privada))).catch(()=>null);
+      if(!pk){ await crearLlaveChat(nueva, true); return; } }
+    const {K, fila:nf}=await cifrarPrivada(pk, nueva);
+    await q(T('chat_llaves').update(nf).eq('uid',S.uid)); await guardarLlaveLocal(pk, fila.publica, K);
+  }catch(e){ console.warn('llave del chat', e); } }
+function pedirClave(texto){ return new Promise(res=>{ const m=modal(`<h3>Chat cifrado</h3><p class="small muted">${esc(texto)}</p><form id="fPk"><label class="f"><span>Contraseña</span><input type="password" name="p" autocomplete="current-password"></label><button class="btn full">Continuar</button></form>`);
+  let listo=false; $('#fPk',m).addEventListener('submit',e=>{ e.preventDefault(); listo=true; const v=$('[name=p]',m).value; closeModal(); res(v); });
+  new MutationObserver((_,o)=>{ if(!document.body.contains(m)){ o.disconnect(); if(!listo) res(''); } }).observe(document.body,{childList:true}); }); }
+async function olvidarLlaveChat(){ const uid=S.uid; Object.assign(E2E,{priv:null, pub:null, K:null, uid:null, claves:{}, estado:null}); if(uid&&e2eOk()) await idbGuardar(uid, undefined).catch(()=>{}); }
+
+async function llaveCompartida(otraPub, version){
+  const pub=await crypto.subtle.importKey('raw', deB64(otraPub), {name:'ECDH', namedCurve:'P-256'}, false, []);
+  const bits=await crypto.subtle.deriveBits({name:'ECDH', public:pub}, E2E.priv, 256);
+  const hk=await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({name:'HKDF', hash:'SHA-256', salt:TXT.encode((S.cfg?.id||'')+'|'+version), info:TXT.encode('mi-edificio/chat/llave')}, hk, {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']);
+}
+async function cifrarPara(raw, x, version){ const k=await llaveCompartida(x.publica, version), iv=crypto.getRandomValues(new Uint8Array(12));
+  return {uid:x.uid, para_huella:x.huella, iv:aB64(iv), clave:aB64(await crypto.subtle.encrypt({name:'AES-GCM', iv}, k, raw))}; }
+async function cargarClavesSala(){
+  const rows=await q(T('chat_claves').select('*').eq('uid',S.uid));
+  for(const r of rows){ const c=E2E.claves[r.version]; if(c&&c.h===r.para_huella) continue;
+    try{ const k=await llaveCompartida(r.de_publica, r.version); const raw=u8(await crypto.subtle.decrypt({name:'AES-GCM', iv:deB64(r.iv)}, k, deB64(r.clave)));
+      E2E.claves[r.version]={raw, h:r.para_huella, key:await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt','decrypt'])}; }catch(e){ console.warn('llave del chat v'+r.version, e); } } }
+async function nuevaVersionChat(v, miembros){
+  const raw=crypto.getRandomValues(new Uint8Array(32)), cl=[]; for(const x of miembros) cl.push(await cifrarPara(raw, x, v));
+  try{ await q(sb.rpc('chat_nueva_version',{p_version:v, p_claves:cl})); }catch(e){ if(!/ya se renov/i.test(errMsg(e))) throw e; }
+}
+// Lo hace el navegador de cada participante: crea la primera llave, la renueva si alguien salió, y se la entrega a
+// quienes les falta (a la administración y la conserjería, solo alguien del comité)
+let e2eSync=null;
+function sincronizarChat(){ if(e2eSync) return e2eSync; e2eSync=(async()=>{ try{
+  let st=await q(sb.rpc('chat_estado')); E2E.estado=st; await cargarClavesSala();
+  const yo=st.miembros.find(x=>x.uid===S.uid), com=role()==='comite';
+  if(!yo?.publica||yo.publica!==E2E.pub) return st;
+  const elegibles=()=>st.miembros.filter(x=>x.publica&&(!x.requiere_comite||com||x.uid===S.uid));
+  if(st.version===0&&!yo.requiere_comite){ await nuevaVersionChat(1, elegibles()); }
+  else if(st.renovar&&E2E.claves[st.version]){ await nuevaVersionChat(st.version+1, elegibles()); }
+  else if(E2E.claves[st.version]){ const faltan=st.miembros.filter(x=>x.publica&&!x.tiene&&(!x.requiere_comite||com)); if(faltan.length){ const cl=[]; for(const x of faltan) cl.push(await cifrarPara(E2E.claves[st.version].raw, x, st.version)); await q(sb.rpc('chat_entregar',{p_version:st.version, p_claves:cl})).catch(e=>console.warn(e)); } return st; }
+  else return st;
+  st=await q(sb.rpc('chat_estado')); E2E.estado=st; await cargarClavesSala(); return st;
+}catch(e){ console.warn('chat cifrado', e); return E2E.estado; } finally{ e2eSync=null; } })(); return e2eSync; }
+const aadChat=(uid,v)=>TXT.encode((S.cfg?.id||'')+'|'+uid+'|'+v);
+async function cifrarMensaje(obj, v){ const iv=crypto.getRandomValues(new Uint8Array(12));
+  return {version:v, iv:aB64(iv), ct:aB64(await crypto.subtle.encrypt({name:'AES-GCM', iv, additionalData:aadChat(S.uid,v)}, E2E.claves[v].key, TXT.encode(JSON.stringify(obj))))}; }
+async function descifrarMensaje(m, uid=m.uid){ const c=E2E.claves[m.version]; if(!c) return {sinLlave:true};
+  try{ return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM', iv:deB64(m.iv), additionalData:aadChat(uid,m.version)}, c.key, deB64(m.ct)))); }catch(e){ return {error:true}; } }
+async function comprimirImagen(file){ return new Promise((res,rej)=>{ const img=new Image(); const url=URL.createObjectURL(file);
+  img.onload=()=>{ const max=1280; let w=img.width,h=img.height; if(w>max||h>max){ if(w>h){h=Math.round(h*max/w);w=max;} else {w=Math.round(w*max/h);h=max;} } const c=document.createElement('canvas'); c.width=w;c.height=h; c.getContext('2d').drawImage(img,0,0,w,h); c.toBlob(b=>{URL.revokeObjectURL(url); b?res(b):rej(new Error('No se pudo procesar la imagen'));},'image/jpeg',0.82); };
+  img.onerror=()=>rej(new Error('El archivo no es una imagen válida')); img.src=url; }); }
+// Foto cifrada: iv (12 bytes) + contenido cifrado; se sube como archivo binario sin tipo de imagen
+async function subirFotoCifrada(file, v){ const datos=await (await comprimirImagen(file)).arrayBuffer(), iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=u8(await crypto.subtle.encrypt({name:'AES-GCM', iv, additionalData:TXT.encode('foto|'+v)}, E2E.claves[v].key, datos));
+  const path=`${dirEdif()}chat/${todayStr()}/${rndSeguro()}.bin`; await q(sb.storage.from('fotos').upload(path, new Blob([iv, ct]), {contentType:'application/octet-stream'})); return path; }
+const FOTOS_CHAT=new Map();
+async function verFotoCifrada(path, v){ if(FOTOS_CHAT.has(path)) return FOTOS_CHAT.get(path); const p=(async()=>{ const url=await urlFirmada(path); const b=u8(await (await fetch(url)).arrayBuffer());
+  const datos=await crypto.subtle.decrypt({name:'AES-GCM', iv:b.slice(0,12), additionalData:TXT.encode('foto|'+v)}, E2E.claves[v].key, b.slice(12));
+  return URL.createObjectURL(new Blob([datos],{type:'image/jpeg'})); })().catch(e=>{ FOTOS_CHAT.delete(path); throw e; }); FOTOS_CHAT.set(path,p); return p; }
+function mostrarFotosCifradas(el){ $$('img[data-cif]:not([src])',el).forEach(img=>{ const v=Number(img.dataset.v); if(!E2E.claves[v]) return; verFotoCifrada(img.dataset.cif, v).then(u=>{ img.src=u; }).catch(()=>{ img.alt='No se pudo abrir la foto'; }); }); }
+
+VIEWS.chat=function(){
+  const r=role(), com=r==='comite', c=S.cfg?.comunidad||{};
+  if(!enChat(r)){ setMain(`<h1>Comunidad</h1><div class="empty">El chat de la comunidad es de los vecinos y el comité. ${r==='admin'?'La administración participa solo si el comité la invita.':''}</div>`); return; }
+  const quienes=['los vecinos','el comité'].concat(c.admin_en_chat?['la administración']:[]).concat(c.conserjeria_en_chat?['la conserjería']:[]);
+  setMain(`<div class="row wrap" style="align-items:center;justify-content:space-between;gap:8px"><h1 style="margin:0">Comunidad</h1><div class="row" style="gap:6px"><button class="btn sec sm" id="chPart">🔐 Participantes</button>${com?'<button class="btn sec sm" id="chQuien">⚙️ Quién participa</button><button class="btn sec sm" id="chRet">Retirados</button>':''}</div></div>
+    <p class="small muted" style="margin:6px 0 10px">🔒 Cifrado de extremo a extremo: solo lo leen quienes participan; ni el servidor ni los respaldos. Participan ${quienes.slice(0,-1).join(', ')} y ${quienes[quienes.length-1]}.${c.admin_en_chat?'':' La administración no ve este chat.'} Sé respetuoso: el comité puede retirar mensajes. Los mensajes se borran al año.</p>
+    <div id="chAviso"></div><div class="chat" id="chList"><div class="empty">Abriendo el chat cifrado…</div></div>
+    <form class="chat-in" id="chForm"><div id="chResp" class="chat-resp" hidden></div><div class="row" style="gap:6px;align-items:flex-end"><label class="btn sec chat-foto" title="Adjuntar una foto" aria-label="Adjuntar una foto">📷<input type="file" accept="image/*" name="foto" hidden></label><textarea name="texto" rows="1" maxlength="2000" placeholder="Escribe a tus vecinos…" aria-label="Mensaje"></textarea><button class="btn" id="chSend">Enviar</button></div><div id="chFotoN" class="small muted"></div></form>`);
+  let msgs=[], resp=null, primera=true, puedeEscribir=false; const L=$('#chList'), F=$('#chForm'), ta=$('[name=texto]',F);
+  const aviso=h=>{ const el=$('#chAviso'); if(el) el.innerHTML=h; };
+  const bloquear=on=>{ puedeEscribir=!on; $$('textarea,button,input',F).forEach(x=>x.disabled=on); };
+  bloquear(true);   // hasta que el chat cifrado esté abierto
+  const quien=m=>`${esc(m.autor||'Vecino')}${m.depto?' · '+esc(m.depto):''}${['comite','admin','conserje'].includes(m.rol)?' · '+esc(ROLES[m.rol]||m.rol):''}`;
+  const resumen=m=>m.oculto?'Mensaje retirado':m.p?.t?m.p.t:m.p?.img?'📷 Foto':'🔒';
+  const draw=()=>{ if(!$('#chList')) return; const abajo=primera||L.scrollHeight-L.scrollTop-L.clientHeight<120; let prev='';
+    L.innerHTML=msgs.map(m=>{ const d=ymdOf(new Date(m.ts)); const sep=d!==prev?`<div class="chat-dia">${esc(fmtDay(d))}</div>`:''; prev=d;
+      if(m.sistema) return sep+`<div class="chat-sis">${esc(m.texto)} · ${horaDe(m.ts)}</div>`;
+      const mio=m.uid===S.uid, ref=m.responde_a&&msgs.find(x=>x.id===m.responde_a);
+      const cuerpo=m.oculto?`<div class="chat-t"><i class="muted">${esc(m.oculto_motivo||'Mensaje retirado')}</i></div>`
+        :m.p?.sinLlave?`<div class="chat-t"><i class="muted">🔒 Escrito antes de que tuvieras la llave del chat</i></div>`
+        :m.p?.error?`<div class="chat-t"><i class="muted">⚠️ No se pudo descifrar este mensaje</i></div>`
+        :`${m.foto?`<img class="chat-img" data-cif="${esc(m.foto)}" data-v="${m.version}" alt="Foto">`:''}${m.p?.t?`<div class="chat-t">${linkify(esc(m.p.t))}</div>`:''}`;
+      return sep+`<div class="chat-m ${mio?'mio':''}" data-m="${m.id}">${mio?'':`<div class="chat-a">${quien(m)}</div>`}
+        ${ref?`<div class="chat-ref">↪ ${esc(((ref.autor||'')+': '+resumen(ref)).slice(0,120))}</div>`:''}${cuerpo}
+        <div class="chat-h">${horaDe(m.ts)}${m.oculto?'':` · <a href="#" data-resp="${m.id}">Responder</a>`}${!m.oculto&&(mio||com)?` · <a href="#" data-ret="${m.id}">Retirar</a>`:''}</div></div>`; }).join('')||'<div class="empty">Aún no hay mensajes. ¡Saluda a tus vecinos!</div>';
+    mostrarFotosCifradas(L); if(abajo) L.scrollTop=L.scrollHeight; primera=false; if(msgs.length) chatVisto(msgs[msgs.length-1].ts); };
+  const estadoLlave=st=>{ const yo=st?.miembros?.find(x=>x.uid===S.uid);
+    if(!st) return aviso('<div class="err">No se pudo abrir el chat cifrado. Revisa tu conexión.</div>'), bloquear(true);
+    if(E2E.claves[st.version]&&!st.renovar){ aviso(''); return bloquear(false); }
+    bloquear(true);
+    aviso(`<div class="note">⏳ ${yo?.requiere_comite?'Esperando que alguien del comité abra el chat para entregarte la llave.':st.version===0?'Preparando el chat cifrado…':'Esperando que un participante conectado te entregue la llave del chat. Pasa solo: basta con que alguien abra la app.'}</div>`); };
+  const cargar=async()=>{ const st=await sincronizarChat(); const rows=(await q(T('chat_mensajes').select('*').order('ts',{ascending:false}).limit(300))).reverse();
+    for(const m of rows) if(!m.sistema&&!m.oculto&&m.ct) m.p=await descifrarMensaje(m); return {rows, st}; };
+  const abrir=async()=>{
+    if(!e2eOk()){ aviso('<div class="err">Este navegador no permite el cifrado del chat. Usa uno actualizado (Chrome, Edge, Firefox o Safari).</div>'); L.innerHTML=''; return bloquear(true); }
+    if(S.session?.user?.clave_temporal){ aviso('<div class="note">🔑 La administración restableció tu contraseña. Para abrir el chat cifrado, <a href="#perfil">cámbiala en Mi cuenta</a> por una que solo tú conozcas.</div>'); L.innerHTML=''; return bloquear(true); }
+    if(E2E.preparando) await E2E.preparando;   // se está abriendo la llave con la contraseña con que se entró
+    if(!$('#chList')) return;
+    // si la llave de la cuenta cambió en otro equipo, la de este ya no sirve: se abre la nueva (misma contraseña) o se pide
+    if(await llaveLocal()){ const fila=await q(T('chat_llaves').select('*').eq('uid',S.uid).maybeSingle()).catch(()=>null);
+      if(fila&&fila.publica!==E2E.pub){ const pk=await crypto.subtle.decrypt({name:'AES-GCM', iv:deB64(fila.iv)}, E2E.K, deB64(fila.privada)).catch(()=>null);
+        if(pk) await guardarLlaveLocal(pk, fila.publica, E2E.K); else await olvidarLlaveChat(); } }
+    if(!await llaveLocal()){ bloquear(true); L.innerHTML='';
+      aviso(`<form id="fAbrir" class="card" style="padding:14px"><b>🔐 Abre el chat en este equipo</b><p class="small muted" style="margin:4px 0 8px">Tu llave del chat está guardada cifrada con tu contraseña. Escríbela para abrirla aquí.</p><div class="row" style="gap:6px"><input type="password" name="p" required autocomplete="current-password" placeholder="Tu contraseña" style="flex:1"><button class="btn">Abrir</button></div><div id="fAbrirErr"></div></form>`);
+      $('#fAbrir').addEventListener('submit',async e=>{ e.preventDefault(); const b=$('button',e.target), p=$('[name=p]',e.target).value; busy(b,true,'Abriendo…');
+        try{ if(await prepararLlaveChat(p,{crearSiFalla:false, verificar:true})) return abrir(); }catch(err){ busy(b,false); $('#fAbrirErr').innerHTML=`<div class="err" style="margin-top:8px">${esc(errMsg(err))}</div>`; return; }
+        busy(b,false); $('#fAbrirErr').innerHTML=`<div class="err" style="margin-top:8px">Esa contraseña no abre tu llave. Si es tu contraseña actual (la cambiaste con un enlace o la restablecieron), puedes <a href="#" id="chNueva">crear una llave nueva</a>: no podrás leer los mensajes anteriores y todos verán que tu llave cambió.</div>`;
+        $('#chNueva').addEventListener('click',async ev=>{ ev.preventDefault(); try{ await verificarClave(p); await crearLlaveChat(p, true); abrir(); }catch(err){ toast(errMsg(err)); } }); });
+      return; }
+    watch(['chat_mensajes','chat_claves','chat_llaves','usuarios','edificios'], cargar, ({rows,st})=>{ msgs=rows; estadoLlave(st); draw(); });
+  };
+  abrir();
+  const setResp=id=>{ resp=id||null; const el=$('#chResp'), m=msgs.find(x=>x.id===id); if(!m){ el.hidden=true; el.innerHTML=''; return; } el.hidden=false; el.innerHTML=`↪ Respondiendo a ${esc(m.autor)}: ${esc(resumen(m).slice(0,80))} <a href="#" id="chRespX" aria-label="No responder">✕</a>`; ta.focus(); };
+  $('#chResp').addEventListener('click',e=>{ if(e.target.id==='chRespX'){ e.preventDefault(); setResp(null); } });
+  ta.addEventListener('keydown',e=>{ if(e.key==='Enter'&&!e.shiftKey&&!matchMedia('(pointer: coarse)').matches){ e.preventDefault(); F.requestSubmit(); } });
+  ta.addEventListener('input',()=>{ ta.style.height='auto'; ta.style.height=Math.min(140,ta.scrollHeight)+'px'; });
+  $('[name=foto]',F).addEventListener('change',e=>{ $('#chFotoN').textContent=e.target.files[0]?'📷 '+e.target.files[0].name:''; });
+  F.addEventListener('submit',async e=>{ e.preventDefault(); if(!puedeEscribir) return; const b=$('#chSend'), t=ta.value.trim(), f=$('[name=foto]',F).files[0]; if(!t&&!f) return; busy(b,true,'…');
+    try{ for(let i=0;;i++){ const st=await sincronizarChat(), v=st?.version; if(!v||!E2E.claves[v]) throw new Error('Aún no tienes la llave del chat');
+        const foto=f?await subirFotoCifrada(f, v):''; const msg=await cifrarMensaje(f?{t, img:1}:{t}, v);
+        try{ await q(T('chat_mensajes').insert({...msg, foto, responde_a:resp})); break; }catch(err){ if(i===0&&/llave nueva/.test(errMsg(err))) continue; throw err; } }
+      ta.value=''; ta.style.height=''; $('[name=foto]',F).value=''; $('#chFotoN').textContent=''; setResp(null); primera=true; }
+    catch(err){ toast('Error: '+errMsg(err)); } busy(b,false); ta.focus(); });
+  L.addEventListener('click',async e=>{ const im=e.target.closest('img[data-cif][src]'); if(im) return modal(`<img src="${im.src}" style="width:100%;border-radius:10px"><div class="center" style="margin-top:10px"><button class="btn sec" data-close>Cerrar</button></div>`);
+    const rp=e.target.closest('[data-resp]'); if(rp){ e.preventDefault(); return setResp(rp.dataset.resp); }
+    const rt=e.target.closest('[data-ret]'); if(!rt) return; e.preventDefault(); const m=msgs.find(x=>x.id===rt.dataset.ret); if(!m) return;
+    let motivo=''; if(m.uid!==S.uid){ motivo=await askText('Motivo para retirar el mensaje (lo verán todos)'); if(motivo===null) return; } else if(!confirm('¿Retirar tu mensaje? Quedará como "Mensaje retirado".')) return;
+    try{ await q(T('chat_mensajes').update({oculto:true, oculto_motivo:motivo}).eq('id',m.id)); toast('Mensaje retirado'); }catch(err){ toast(errMsg(err)); } });
+  $('#chPart').addEventListener('click',async()=>{ const st=E2E.estado||await sincronizarChat(); const yo=st?.miembros?.find(x=>x.uid===S.uid);
+    modal(`<h3>🔐 Participantes del chat</h3><p class="small muted">Cada persona tiene una huella de su llave. Si quieres asegurarte de que nadie se hizo pasar por otra, compárala en persona con la que esa persona ve en su teléfono.</p>
+      ${yo?.huella?`<div class="card" style="padding:10px;margin-bottom:10px"><b>Tu huella</b><div style="font-family:ui-monospace,monospace;font-size:16px;letter-spacing:1px">${esc(huellaTxt(yo.huella))}</div></div>`:''}
+      <div class="list">${(st?.miembros||[]).map(x=>`<div class="item static"><div class="hd"><b>${esc(x.nombre)}${x.depto?' · '+esc(x.depto):''}${['comite','admin','conserje'].includes(x.rol)?' · '+esc(ROLES[x.rol]||x.rol):''}</b><span class="small">${x.tiene?'🔒 con llave':x.publica?(x.requiere_comite?'⏳ espera que el comité le entregue la llave':'⏳ espera la llave'):'aún no abre la app'}</span></div>${x.huella?`<div class="small muted" style="font-family:ui-monospace,monospace">${esc(huellaTxt(x.huella))}</div>`:''}</div>`).join('')}</div>`); });
+  $('#chQuien')?.addEventListener('click',()=>{ const m=modal(`<h3>¿Quién participa del chat?</h3><p class="small muted">Los vecinos y el comité siempre participan. Lo que decidas se anuncia en el chat. Si sacas a alguien, la llave del chat se renueva y ya no puede leer lo que se escriba después.</p><form id="fQ">
+      <label class="row" style="gap:8px;margin:10px 0;align-items:flex-start"><input type="checkbox" name="adm" ${c.admin_en_chat?'checked':''} style="margin-top:3px"><span><b>La administración</b><br><span class="small muted">Recibe la llave cuando alguien del comité abra el chat, y lee lo escrito con la llave vigente (también lo anterior a su entrada desde la última renovación).</span></span></label>
+      <label class="row" style="gap:8px;margin:10px 0;align-items:flex-start"><input type="checkbox" name="con" ${c.conserjeria_en_chat?'checked':''} style="margin-top:3px"><span><b>La conserjería</b></span></label><button class="btn full">Guardar</button></form>`);
+    $('#fQ',m).addEventListener('submit',async e=>{ e.preventDefault(); const d=formData(e.target); try{ await q(sb.rpc('configurar_chat',{p_admin:!!d.adm, p_conserjeria:!!d.con})); closeModal(); toast('Guardado y anunciado en el chat'); sincronizarChat(); }catch(err){ toast(errMsg(err)); } }); });
+  $('#chRet')?.addEventListener('click',async()=>{ try{ const rs=await q(T('chat_retirados').select('*').order('ts',{ascending:false}).limit(100)); const ms=rs.length?await q(T('chat_mensajes').select('id,uid,autor,depto,ts,oculto_motivo').in('id',rs.map(x=>x.mensaje_id))):[];
+    const items=[]; for(const x of rs){ const o=ms.find(y=>y.id===x.mensaje_id)||{}; const p=x.ct?await descifrarMensaje(x, o.uid):{t:x.texto};
+      items.push(`<div class="item static"><div class="hd"><b>${esc(o.autor||'')}${o.depto?' · '+esc(o.depto):''}</b><span class="small muted">${o.ts?fmtDate(o.ts):''}</span></div><div class="meta">${esc(o.oculto_motivo||'')}</div>${p.sinLlave||p.error?'<i class="muted">🔒 No se puede descifrar</i>':p.t?`<div style="white-space:pre-wrap">${esc(p.t)}</div>`:''}${x.foto&&x.version?`<img data-cif="${esc(x.foto)}" data-v="${x.version}" style="max-width:200px;border-radius:8px">`:''}</div>`); }
+    const m=modal(`<h3>Mensajes retirados</h3><p class="small muted">Solo el comité ve lo que decían, por si hay que revisar un abuso. Se borran junto con el chat.</p><div class="list">${items.join('')||'<div class="empty">Ninguno</div>'}</div>`); mostrarFotosCifradas(m); }catch(err){ toast(errMsg(err)); } });
+};
+// Comprueba la contraseña de la sesión antes de crear una llave nueva a mano
+async function verificarClave(p){ if(CFG.LOCAL){ const r=await sb.local.confirmar(p); if(r.error&&/c[oó]digo/i.test(errMsg(r.error))){ const c=await askText('Código de tu app de autenticación'); if(c===null) throw new Error('Cancelado'); await q(sb.local.confirmar(p, c.trim())); } else if(r.error) throw new Error('La contraseña no es correcta'); return; } const r=await sb.auth.signInWithPassword({email:S.session?.user?.email||S.me?.email, password:p}); if(r.error) throw new Error('La contraseña no es correcta'); }
+
+// Avisos entre vecinos: la comunidad no participa en los acuerdos ni en los pagos
+const MERCADO_TIPOS={venta:['Venta','in'],regalo:['Regalo','ok'],busco:['Busco','wa'],servicio:['Servicio','mu'],prestamo:['Préstamo','ok']};
+const MERCADO_IC={venta:'🏷️',regalo:'🎁',busco:'🔎',servicio:'🧰',prestamo:'🤝'};
+VIEWS.mercado=function(){
+  const r=role(), mod=['comite','admin'].includes(r), puede=['residente','propietario','comite'].includes(r), hoy=todayStr();
+  let xs=[], tipo='', qq='', mios=false;
+  setMain(`<h1>Avisos entre vecinos</h1><p class="small muted">Vende, regala, pide prestado, busca u ofrece un servicio a tus vecinos. Los acuerdos y pagos son entre ustedes: la comunidad no participa ni garantiza lo publicado.</p>
+    <div class="row wrap" style="gap:8px;margin-bottom:10px">${puede?'<button class="btn" id="mNew">+ Publicar aviso</button>':''}<input type="search" id="mQ" placeholder="Buscar…" style="max-width:260px"></div>
+    <div class="tabs" id="mTabs"><button data-t="" class="on">Todos</button>${Object.entries(MERCADO_TIPOS).map(([k,v])=>`<button data-t="${k}">${v[0]}</button>`).join('')}${puede?'<button data-t="mios">Mis avisos</button>':''}</div><div id="mList" class="mer-grid"></div>`);
+  const vigente=x=>x.estado!=='cerrado'&&x.vence>=hoy&&!x.oculto;
+  const pills=x=>`${pillOf(MERCADO_TIPOS,x.tipo)}${x.estado==='reservado'?'<span class="pill wa">Reservado</span>':''}${x.estado==='cerrado'?'<span class="pill mu">Cerrado</span>':''}${x.oculto?'<span class="pill er">Oculto</span>':''}${x.estado!=='cerrado'&&x.vence<hoy?'<span class="pill mu">Vencido</span>':''}`;
+  const draw=()=>{ const el=$('#mList'); if(!el) return; const l=xs.filter(x=>mios?x.uid===S.uid:(vigente(x)||(mod&&x.oculto))).filter(x=>!tipo||x.tipo===tipo).filter(x=>!qq||sinTildes(x.titulo+' '+x.descripcion).includes(sinTildes(qq)));
+    el.innerHTML=l.map(x=>`<a href="#" class="mer-card" data-av="${x.id}">${x.fotos?.[0]?`<img data-f="${esc(x.fotos[0])}" alt="">`:`<div class="mer-sin">${MERCADO_IC[x.tipo]||'🏷️'}</div>`}<div class="mer-b"><div class="row" style="gap:4px;flex-wrap:wrap">${pills(x)}</div><b>${esc(x.titulo)}</b><div class="mer-p">${x.precio!=null?clp(x.precio):x.tipo==='regalo'?'Gratis':''}</div><div class="small muted">${esc(x.autor)}${x.depto?' · '+esc(x.depto):''}</div></div></a>`).join('')||`<div class="empty" style="grid-column:1/-1">${mios?'No has publicado avisos':'No hay avisos por ahora'}</div>`; };
+  watch('mercado_avisos', ()=>q(T('mercado_avisos').select('*').order('ts',{ascending:false}).limit(500)), rows=>{ xs=rows; draw(); });
+  $('#mTabs').addEventListener('click',e=>{ const b=e.target.closest('[data-t]'); if(!b) return; $$('#mTabs button').forEach(x=>x.classList.toggle('on',x===b)); mios=b.dataset.t==='mios'; tipo=mios?'':b.dataset.t; draw(); });
+  $('#mQ').addEventListener('input',e=>{ qq=e.target.value; draw(); });
+  const form=(x={})=>{ const m=modal(`<h3>${x.id?'Editar aviso':'Publicar aviso'}</h3><form id="fM">
+      <label class="f"><span>Tipo</span><select name="tipo">${Object.entries(MERCADO_TIPOS).map(([k,v])=>`<option value="${k}" ${x.tipo===k?'selected':''}>${v[0]}</option>`).join('')}</select></label>
+      <label class="f"><span>Título</span><input type="text" name="titulo" required minlength="3" maxlength="120" value="${esc(x.titulo||'')}" placeholder="Ej: Bicicleta aro 26, cuna de regalo, busco quien riegue mis plantas"></label>
+      <label class="f"><span>Descripción</span><textarea name="descripcion" maxlength="2000">${esc(x.descripcion||'')}</textarea></label>
+      <label class="f" id="mPre"><span>Precio (CLP, opcional)</span><input type="text" inputmode="numeric" data-clp name="precio" value="${x.precio??''}"></label>
+      <label class="f"><span>Contacto (opcional)</span><input type="text" name="contacto" maxlength="200" value="${esc(x.contacto||'')}" placeholder="Ej: WhatsApp +56 9 1234 5678"><span class="small muted">Lo verán tus vecinos. Si lo dejas vacío, te escribirán por el chat de la comunidad.</span></label>
+      <label class="f"><span>Fotos (hasta 4)</span><input type="file" name="fotos" accept="image/*" multiple></label>${x.fotos?.length?`<div class="small muted">Tiene ${x.fotos.length} foto(s); si eliges otras, se reemplazan.</div>`:''}
+      <button class="btn full">${x.id?'Guardar':'Publicar'}</button></form>`);
+    const vis=()=>{ $('#mPre',m).style.display=['venta','servicio'].includes($('[name=tipo]',m).value)?'':'none'; }; $('[name=tipo]',m).addEventListener('change',vis); vis();
+    $('#fM',m).addEventListener('submit',async e=>{ e.preventDefault(); const d=formData(e.target), b=$('button.full',m), inp=$('[name=fotos]',m); if(inp.files.length>4){ toast('Puedes subir hasta 4 fotos'); return; } busy(b,true,'Publicando…');
+      try{ const nuevas=await subirFotos(inp,'mercado');
+        const o={tipo:d.tipo, titulo:d.titulo.trim(), descripcion:d.descripcion.trim(), precio:['venta','servicio'].includes(d.tipo)&&d.precio!==''?Number(d.precio):null, contacto:d.contacto.trim(), fotos:nuevas.length?nuevas:(x.fotos||[])};
+        await q(x.id?T('mercado_avisos').update(o).eq('id',x.id):T('mercado_avisos').insert(o)); closeModal(); toast(x.id?'Guardado':'Aviso publicado'); }catch(err){ toast(errMsg(err)); busy(b,false); } }); };
+  const detalle=x=>{ const mio=x.uid===S.uid; const m=modal(`<h3>${esc(x.titulo)}</h3><div class="row wrap" style="gap:6px;margin-bottom:8px">${pills(x)}</div>
+      ${x.precio!=null?`<div class="mer-p" style="font-size:22px;margin-bottom:6px">${clp(x.precio)}</div>`:''}
+      ${x.fotos?.length?`<div class="photos">${x.fotos.map(f=>`<img data-f="${esc(f)}" data-img="${esc(f)}">`).join('')}</div>`:''}
+      ${x.descripcion?`<p style="white-space:pre-wrap">${esc(x.descripcion)}</p>`:''}
+      <div class="card" style="padding:10px;margin-top:8px"><b>Contacto</b><div>${x.contacto?telLinks(esc(x.contacto)):'Escríbele por el <a href="#chat">chat de la comunidad</a>'}</div><div class="small muted" style="margin-top:4px">${esc(x.autor)}${x.depto?' · depto '+esc(x.depto):''} · publicado el ${fmtDay(ymdOf(new Date(x.ts)))} · vence el ${fmtDay(x.vence)}</div></div>
+      ${x.oculto?`<div class="err" style="margin-top:8px">Oculto por el comité o la administración${x.oculto_motivo?': '+esc(x.oculto_motivo):''}</div>`:''}
+      <div class="row wrap" style="gap:6px;margin-top:12px">${mio&&!x.oculto?`<button class="btn sec sm" data-a="editar">Editar</button>${x.estado==='activo'?'<button class="btn sec sm" data-a="reservar">Marcar reservado</button>':''}${x.estado==='reservado'?'<button class="btn sec sm" data-a="activar">Volver a disponible</button>':''}${x.estado!=='cerrado'?'<button class="btn sec sm" data-a="cerrar">Cerrar aviso</button>':''}<button class="btn sec sm" data-a="renovar">Renovar 30 días</button>`:''}${mod&&!mio?(x.oculto?'<button class="btn sec sm" data-a="mostrar">Mostrar de nuevo</button>':'<button class="btn dan sm" data-a="ocultar">Ocultar</button>'):''}</div>`);
+    m.addEventListener('click',async e=>{ const im=e.target.closest('[data-img]'); if(im) return viewImg(im.dataset.img); const b=e.target.closest('[data-a]'); if(!b) return; const a=b.dataset.a, up=p=>q(T('mercado_avisos').update(p).eq('id',x.id));
+      try{ if(a==='editar') return form(x);
+        if(a==='reservar') await up({estado:'reservado'}); if(a==='activar') await up({estado:'activo'}); if(a==='cerrar') await up({estado:'cerrado'});
+        if(a==='renovar') await up({vence:ymdOf(masDias(deYmd(hoy),30)), estado:x.estado==='cerrado'?'activo':x.estado});
+        if(a==='ocultar'){ const mo=await askText('Motivo (lo verá su autor)'); if(mo===null) return; await up({oculto:true, oculto_motivo:mo}); }
+        if(a==='mostrar') await up({oculto:false, oculto_motivo:''});
+        closeModal(); toast('Listo'); }catch(err){ toast(errMsg(err)); } }); };
+  $('#mNew')?.addEventListener('click',()=>form());
+  $('#mList').addEventListener('click',e=>{ const c=e.target.closest('[data-av]'); if(!c) return; e.preventDefault(); const x=xs.find(y=>y.id===c.dataset.av); if(x) detalle(x); });
+};
+
+// Técnicos de confianza recomendados por los vecinos
+const OFICIOS={gasfiter:'Gasfíter',electricista:'Electricista',gas:'Gas (calefont, cocina)',cerrajero:'Cerrajero',pintor:'Pintor',maestro:'Maestro / albañil',carpintero:'Carpintero',electrodomesticos:'Electrodomésticos',computacion:'Computación',jardinero:'Jardinero',aseo:'Aseo',mudanzas:'Mudanzas y fletes',vidriero:'Vidriero',otro:'Otro'};
+const estrellas=n=>{ const r=Math.max(0,Math.min(5,Math.round(n))); return '★'.repeat(r)+'☆'.repeat(5-r); };
+const starInputs=(sel,req)=>`<span class="estrellas-in">${[5,4,3,2,1].map(n=>`<input type="radio" name="nota" id="st${n}" value="${n}" ${sel===n?'checked':''} ${req?'required':''}><label for="st${n}" title="${n} de 5">★</label>`).join('')}</span>`;
+VIEWS.tecnicos=function(){
+  const r=role(), mod=['comite','admin'].includes(r);
+  let ts=[], ops=[], of='', qq='';
+  setMain(`<h1>Técnicos recomendados</h1><p class="small muted">Gasfíter, electricista, cerrajero y otros que recomiendan los vecinos, con sus opiniones. Comparte solo el teléfono de trabajo del técnico, con su permiso. Para gas y electricidad, prefiere instaladores autorizados SEC.</p>
+    <div class="row wrap" style="gap:8px;margin-bottom:10px"><button class="btn" id="tNew">+ Recomendar un técnico</button><input type="search" id="tQ" placeholder="Buscar nombre u oficio…" style="max-width:260px"></div>
+    <div class="tabs" id="tTabs"><button data-o="" class="on">Todos</button>${Object.entries(OFICIOS).map(([k,v])=>`<button data-o="${k}">${v}</button>`).join('')}</div><div id="tList" class="list"></div>`);
+  const resumen=t=>{ const o=ops.filter(x=>x.tecnico_id===t.id&&!x.oculto); return {o, p:o.length?o.reduce((a,x)=>a+x.nota,0)/o.length:0}; };
+  const prom=p=>p.toFixed(1).replace('.',',');
+  const draw=()=>{ const el=$('#tList'); if(!el) return; const l=ts.filter(t=>!of||t.oficio===of).filter(t=>!qq||sinTildes(t.nombre+' '+(OFICIOS[t.oficio]||'')+' '+t.nota).includes(sinTildes(qq))).map(t=>({t,...resumen(t)})).sort((a,b)=>(b.p-a.p)||(b.o.length-a.o.length)||a.t.nombre.localeCompare(b.t.nombre));
+    el.innerHTML=l.map(({t,o,p})=>`<div class="item" data-t="${t.id}"><div class="hd"><b>${esc(t.nombre)}</b><span>${o.length?`<span class="estrellas">${estrellas(p)}</span> <span class="small muted">${prom(p)} (${o.length})</span>`:'<span class="small muted">Sin opiniones</span>'}</span></div>
+      <div class="meta">${esc(OFICIOS[t.oficio]||t.oficio)}${t.sec?' · <span class="pill ok">SEC</span>':''}${t.telefono?' · '+telLinks(esc(t.telefono)):''}${t.oculto?' · <span class="pill er">Oculto</span>':''}</div>
+      <div class="small muted">Recomendado por ${esc(t.autor)}${t.depto?' ('+esc(t.depto)+')':''}${t.nota?' · '+esc(t.nota.slice(0,140)):''}</div></div>`).join('')||'<div class="empty">Aún no hay técnicos recomendados. ¿Conoces uno bueno?</div>'; };
+  watch(['tecnicos','tecnico_opiniones'], async()=>{ const [a,b]=await Promise.all([q(T('tecnicos').select('*').order('nombre')), q(T('tecnico_opiniones').select('*').order('ts',{ascending:false}))]); return {a,b}; },
+    ({a,b})=>{ ts=a; ops=b; draw(); });
+  $('#tTabs').addEventListener('click',e=>{ const b=e.target.closest('[data-o]'); if(!b) return; $$('#tTabs button').forEach(x=>x.classList.toggle('on',x===b)); of=b.dataset.o; draw(); });
+  $('#tQ').addEventListener('input',e=>{ qq=e.target.value; draw(); });
+  const form=(t={})=>{ const m=modal(`<h3>${t.id?'Editar técnico':'Recomendar un técnico'}</h3><form id="fT">
+      <label class="f"><span>Nombre</span><input type="text" name="nombre" required minlength="2" maxlength="120" value="${esc(t.nombre||'')}" placeholder="Ej: Juan Pérez, o Gasfitería Los Andes"></label>
+      <div class="row"><label class="f grow"><span>Oficio</span><select name="oficio" required>${Object.entries(OFICIOS).map(([k,v])=>`<option value="${k}" ${t.oficio===k?'selected':''}>${v}</option>`).join('')}</select></label><label class="f grow"><span>Teléfono de trabajo</span><input type="tel" name="telefono" maxlength="40" value="${esc(t.telefono||'')}" placeholder="+56 9 1234 5678"></label></div>
+      <label class="row" style="gap:8px;margin:6px 0;align-items:flex-start" id="tSec"><input type="checkbox" name="sec" ${t.sec?'checked':''} style="margin-top:3px"><span class="small">Es instalador autorizado SEC (lo exige la ley para trabajos de gas y de instalaciones eléctricas)</span></label>
+      <label class="f"><span>Comentario (zona, horarios, precios de referencia…)</span><textarea name="tnota" maxlength="1000">${esc(t.nota||'')}</textarea></label>
+      ${t.id?'':`<div class="f"><span>Tu opinión (opcional)</span>${starInputs()}<textarea name="comentario" maxlength="1000" placeholder="Qué hizo, si fue puntual, si cobró lo acordado…" style="margin-top:6px"></textarea></div>`}
+      <p class="small muted">Comparte solo datos que el técnico usa para trabajar, con su permiso.</p><button class="btn full">${t.id?'Guardar':'Recomendar'}</button></form>`);
+    const vis=()=>{ $('#tSec',m).style.display=['gasfiter','electricista','gas'].includes($('[name=oficio]',m).value)?'':'none'; }; $('[name=oficio]',m).addEventListener('change',vis); vis();
+    $('#fT',m).addEventListener('submit',async e=>{ e.preventDefault(); const d=formData(e.target), b=$('button.full',m); busy(b,true);
+      const o={nombre:d.nombre.trim(), oficio:d.oficio, telefono:d.telefono.trim(), sec:!!d.sec&&['gasfiter','electricista','gas'].includes(d.oficio), nota:(d.tnota||'').trim()};
+      try{ if(t.id) await q(T('tecnicos').update(o).eq('id',t.id)); else { const [n]=await q(T('tecnicos').insert(o).select()); const est=Number(new FormData(e.target).get('nota'))||0; if(n&&est) await q(T('tecnico_opiniones').insert({tecnico_id:n.id, nota:est, comentario:(d.comentario||'').trim()})); }
+        closeModal(); toast(t.id?'Guardado':'¡Gracias por la recomendación!'); }catch(err){ toast(errMsg(err)); busy(b,false); } }); };
+  function detalle(t){ const {o,p}=resumen(t), mia=ops.find(x=>x.tecnico_id===t.id&&x.uid===S.uid), mio=t.uid===S.uid;
+    const m=modal(`<h3 data-tdet>${esc(t.nombre)}</h3><div class="meta">${esc(OFICIOS[t.oficio]||t.oficio)}${t.sec?' · <span class="pill ok">Instalador autorizado SEC</span>':''}</div>
+      ${t.telefono?`<p style="font-size:17px">📞 ${telLinks(esc(t.telefono))}</p>`:''}${t.nota?`<p style="white-space:pre-wrap">${esc(t.nota)}</p>`:''}
+      <div class="small muted">Recomendado por ${esc(t.autor)}${t.depto?' ('+esc(t.depto)+')':''} · ${fmtDay(ymdOf(new Date(t.ts)))}</div>
+      ${t.oculto?`<div class="err" style="margin-top:8px">Oculto${t.oculto_motivo?': '+esc(t.oculto_motivo):''}</div>`:''}
+      <h2>Opiniones${o.length?` · <span class="estrellas">${estrellas(p)}</span> ${prom(p)}`:''}</h2>
+      <div class="list">${ops.filter(x=>x.tecnico_id===t.id).map(x=>`<div class="item static"><div class="hd"><span class="estrellas">${estrellas(x.nota)}</span><span class="small muted">${esc(x.autor)}${x.depto?' · '+esc(x.depto):''} · ${fmtDay(ymdOf(new Date(x.ts)))}</span></div>${x.comentario?`<div>${esc(x.comentario)}</div>`:''}${x.oculto?'<span class="pill er">Oculta</span>':''}${mod&&x.uid!==S.uid?` <a href="#" data-oo="${x.id}" data-v="${x.oculto?0:1}" class="small">${x.oculto?'Mostrar':'Ocultar'}</a>`:''}</div>`).join('')||'<div class="empty">Sin opiniones todavía</div>'}</div>
+      ${t.oculto?'':`<form id="fOp" class="card" style="margin-top:10px;padding:12px"><b>${mia?'Tu opinión':'¿Trabajó contigo? Deja tu opinión'}</b><div style="margin:6px 0">${starInputs(mia?.nota,true)}</div><textarea name="comentario" maxlength="1000" placeholder="Qué hizo, si fue puntual, si cobró lo acordado…">${esc(mia?.comentario||'')}</textarea><button class="btn full" style="margin-top:8px">${mia?'Actualizar mi opinión':'Publicar opinión'}</button></form>`}
+      <div class="row wrap" style="gap:6px;margin-top:10px">${mio?'<button class="btn sec sm" data-a="editar">Editar datos</button>':''}${mod&&!mio?(t.oculto?'<button class="btn sec sm" data-a="mostrar">Mostrar de nuevo</button>':'<button class="btn dan sm" data-a="ocultar">Ocultar</button>'):''}</div>`);
+    $('#fOp',m)?.addEventListener('submit',async e=>{ e.preventDefault(); const nota=Number(new FormData(e.target).get('nota')), comentario=$('[name=comentario]',e.target).value.trim();
+      try{ await q(mia?T('tecnico_opiniones').update({nota, comentario}).eq('id',mia.id):T('tecnico_opiniones').insert({tecnico_id:t.id, nota, comentario})); closeModal(); toast('¡Gracias por tu opinión!'); }catch(err){ toast(errMsg(err)); } });
+    m.addEventListener('click',async e=>{ const oo=e.target.closest('[data-oo]'); const b=e.target.closest('[data-a]'); if(!oo&&!b) return; e.preventDefault();
+      try{ if(oo){ await q(T('tecnico_opiniones').update({oculto:oo.dataset.v==='1'}).eq('id',oo.dataset.oo)); closeModal(); return toast('Listo'); }
+        const a=b.dataset.a; if(a==='editar')return form(t);
+        if(a==='ocultar'){ const mo=await askText('Motivo (lo verá quien lo recomendó)'); if(mo===null) return; await q(T('tecnicos').update({oculto:true, oculto_motivo:mo}).eq('id',t.id)); }
+        if(a==='mostrar') await q(T('tecnicos').update({oculto:false, oculto_motivo:''}).eq('id',t.id));
+        closeModal(); toast('Listo'); }catch(err){ toast(errMsg(err)); } }); }
+  $('#tNew').addEventListener('click',()=>form());
+  $('#tList').addEventListener('click',e=>{ if(e.target.closest('a')) return; const c=e.target.closest('[data-t]'); if(!c) return; const t=ts.find(x=>x.id===c.dataset.t); if(t) detalle(t); });
+};
+
 // MANTENCIÓN / OT
 VIEWS.mantencion = function(param){
   const r=role(); const emp=r==='mantencion';
   setMain(`<h1>Mantención</h1>${isAdmin()?'<div style="margin-bottom:10px"><button class="btn" id="bNewOT">+ Nueva orden de trabajo</button></div>':''}
   ${emp&&!S.me.empresa_id?'<div class="note">Tu usuario no está vinculado a una empresa. Pide a la administración que lo asigne.</div>':''}
-  <div class="tabs" id="oTabs"><button data-t="act" class="on">Activas</button><button data-t="cerr">Cerradas</button>${!emp?'<button data-t="plan">Plan preventivo</button>':''}</div><div id="oList" class="list"></div>`);
+  <div class="tabs" id="oTabs"><button data-t="act" class="${param==='calendario'?'':'on'}">Activas</button><button data-t="cal" class="${param==='calendario'?'on':''}">📅 Calendario</button><button data-t="cerr">Cerradas</button>${!emp?'<button data-t="plan">Plan preventivo</button>':''}</div><div id="oList" class="list"></div>`);
   $('#bNewOT')?.addEventListener('click',()=>formOT({}));
-  let tab='act', docs=[]; $('#oTabs').addEventListener('click',e=>{ const b=e.target.closest('button'); if(!b) return; $$('#oTabs button').forEach(x=>x.classList.remove('on')); b.classList.add('on'); tab=b.dataset.t; draw(); });
-  const draw=()=>{ const el=$('#oList'); if(!el) return; if(tab==='plan') return drawPlan(el); const d=docs.filter(x=>tab==='act'?!['aprobada','rechazada'].includes(x.estado):['aprobada','rechazada'].includes(x.estado));
-    el.innerHTML=d.map(x=>`<div class="item" data-o="${x.id}"><div class="hd"><b>${esc(x.titulo)}</b>${pillOf(EST_OT,x.estado)}</div><div class="meta">${esc(S.empresas[x.empresa_id]?.nombre||'Sin empresa')}${x.activo_id?' · '+esc(S.activos[x.activo_id]?.nombre||''):''}${x.fecha_agendada?' · agendada '+fmtDay(x.fecha_agendada):''} · creada ${fmtDate(x.ts)}${Number(x.costo)?' · '+clp(x.costo):''}</div></div>`).join('')||'<div class="empty">Sin órdenes</div>'; };
+  let tab=param==='calendario'?'cal':'act', docs=[], contratos=[]; if(param==='calendario') param=null;
+  $('#oTabs').addEventListener('click',e=>{ const b=e.target.closest('button'); if(!b) return; $$('#oTabs button').forEach(x=>x.classList.remove('on')); b.classList.add('on'); tab=b.dataset.t; history.replaceState(null,'',tab==='cal'?'#mantencion--calendario':'#mantencion'); draw(); });
+  const draw=()=>{ const el=$('#oList'); if(!el) return; el.classList.toggle('list',tab!=='cal'); if(tab==='cal') return drawCal(el, docs, contratos); el.onclick=el.ondragstart=el.ondragend=el.ondragover=el.ondrop=null; if(tab==='plan') return drawPlan(el); const d=docs.filter(x=>tab==='act'?!['aprobada','rechazada'].includes(x.estado):['aprobada','rechazada'].includes(x.estado));
+    el.innerHTML=d.map(x=>`<div class="item" data-o="${x.id}"><div class="hd"><b>${esc(x.titulo)}</b>${pillOf(EST_OT,x.estado)}</div><div class="meta">${esc(S.empresas[x.empresa_id]?.nombre||'Sin empresa')}${x.activo_id?' · '+esc(S.activos[x.activo_id]?.nombre||''):''}${x.fecha_agendada?' · agendada '+fmtDay(x.fecha_agendada):x.fecha_programada?' · programada '+fmtDay(x.fecha_programada):''} · creada ${fmtDate(x.ts)}${Number(x.costo)?' · '+clp(x.costo):''}</div></div>`).join('')||'<div class="empty">Sin órdenes</div>'; };
   function drawPlan(el){ const acts=Object.values(S.activos); const hoy=new Date();
     el.innerHTML=`<div class="card"><table><thead><tr><th>Activo</th><th>Empresa</th><th>Frecuencia</th><th>Última</th><th>Próxima</th><th></th></tr></thead><tbody>${acts.map(a=>{ const f=Number(a.plan_dias)||0; const ult=a.ultima_mantencion||''; let prox='',late=false; if(f&&ult){ const p=new Date(ult+'T00:00:00'); p.setDate(p.getDate()+f); prox=p.toISOString().slice(0,10); late=p<hoy; } return `<tr><td>${esc(a.nombre)}</td><td>${esc(S.empresas[a.empresa_id]?.nombre||'—')}</td><td>${f?'cada '+f+' días':'—'}</td><td>${ult?fmtDay(ult):'—'}</td><td>${prox?`<span class="pill ${late?'er':'ok'}">${fmtDay(prox)}</span>`:'—'}</td><td>${isAdmin()&&f?`<button class="btn sec sm" data-gen="${a.id}">Generar OT</button>`:''}</td></tr>`; }).join('')||'<tr><td colspan="6" class="muted">Sin activos</td></tr>'}</tbody></table><p class="small muted">Define frecuencia y empresa en Administración → Activos. La "última" se actualiza al aprobar una OT preventiva.</p></div>`; }
   $('#oList').addEventListener('click',e=>{ const g=e.target.closest('[data-gen]'); if(g){ const a=S.activos[g.dataset.gen]; return formOT({activo_id:g.dataset.gen, empresa_id:a.empresa_id||'', titulo:'Mantención preventiva: '+a.nombre, descripcion:'Mantención preventiva programada (cada '+a.plan_dias+' días).', preventiva:true}); } const it=e.target.closest('[data-o]'); if(it){ const d=docs.find(x=>x.id===it.dataset.o); if(d) detalleOT(d); } });
-  watch('ot', ()=>q(T('ot').select('*').order('ts',{ascending:false}).limit(500)), rows=>{ docs=rows; draw(); if(param){ const d=docs.find(x=>x.id===param); if(d){ detalleOT(d); param=null; } } });
+  if(['admin','comite'].includes(r)) watch('contratos', ()=>q(T('contratos').select('id,titulo,hasta,terminado')).catch(()=>[]), rows=>{ contratos=rows; if(tab==='cal') draw(); });
+  watch('ot', ()=>q(T('ot').select('*').order('ts',{ascending:false}).limit(1000)), rows=>{ docs=rows; draw(); if(param){ const d=docs.find(x=>x.id===param); if(d){ detalleOT(d); param=null; } } });
   REFRESH.mantencion=draw;
 };
+// Aviso a la comunidad de una orden: sugerido para lo que afecta a todos (ascensores, agua, luz, gas…)
+const AFECTA_A_TODOS=/ascensor|elevador|agua|bomba|estanque|luz|el[eé]ctric|generador|gas|calder|calefacci|piscina|port[oó]n|acceso|citofon|interfon|alarma|incendio|red h[uú]meda|basura/i;
+const avisoSugerido=(a,titulo)=>'Mantención de '+((a?.nombre||titulo||'').trim().toLowerCase()||'un equipo del edificio')+'. Durante la visita el servicio puede verse interrumpido. Te avisamos con anticipación para que te organices.';
+function camposAviso(o, a){ const on=o.aviso_residentes??AFECTA_A_TODOS.test((a?.nombre||'')+' '+(o.titulo||''));
+  return `<div class="card" style="margin:10px 0;padding:12px"><label class="row" style="gap:8px;align-items:flex-start;cursor:pointer"><input type="checkbox" name="aviso_residentes" ${on?'checked':''} style="margin-top:3px"><span><b>📣 Avisar a los residentes</b><br><span class="small muted">Cuando se confirme la visita se publica un comunicado con la fecha y la hora; si cambia o se posterga, se avisa de nuevo, y la tarde anterior llega un recordatorio. Útil para ascensores, agua, luz o gas.</span></span></label>
+  <div class="avisoMas" style="margin-top:8px;${on?'':'display:none'}"><label class="f"><span>Mensaje para los residentes</span><textarea name="aviso_texto" maxlength="600" style="min-height:70px">${esc(o.aviso_texto||avisoSugerido(a,o.titulo))}</textarea></label>
+  <label class="row" style="gap:8px"><input type="checkbox" name="aviso_correo" ${o.aviso_correo?'checked':''}><span class="small">También enviarlo por correo</span></label></div></div>`; }
+function enlazarAviso(m){ const c=$('[name=aviso_residentes]',m); if(!c) return; const v=()=>{ $('.avisoMas',m).style.display=c.checked?'':'none'; }; c.addEventListener('change',v); }
+const datosAviso=d=>({aviso_residentes:!!d.aviso_residentes, aviso_texto:(d.aviso_texto||'').trim(), aviso_correo:!!d.aviso_correo});
+
 function formOT(pre){
   const emps=Object.values(S.empresas); const acts=Object.values(S.activos);
   const m=modal(`<h3>Nueva orden de trabajo</h3><form id="fO"><label class="f"><span>Título</span><input type="text" name="titulo" value="${esc(pre.titulo||'')}" required></label><label class="f"><span>Descripción</span><textarea name="descripcion" required>${esc(pre.descripcion||'')}</textarea></label>
   <label class="f"><span>Empresa</span><select name="empresa_id" required><option value="">— Elegir —</option>${emps.map(e=>`<option value="${e.id}" ${pre.empresa_id===e.id?'selected':''}>${esc(e.nombre)} (${esc(e.rubro||'')})</option>`).join('')}</select>${emps.length?'':'<span class="small muted">No hay empresas. Créalas en Administración → Empresas.</span>'}</label>
   <label class="f"><span>Activo relacionado</span><select name="activo_id"><option value="">— Ninguno —</option>${acts.map(a=>`<option value="${a.id}" ${pre.activo_id===a.id?'selected':''}>${esc(a.nombre)}</option>`).join('')}</select></label>
   <div class="row"><label class="f grow"><span>Prioridad</span><select name="prioridad">${Object.entries(PRIO).map(([k,v])=>`<option value="${k}" ${k==='media'?'selected':''}>${v[0]}</option>`).join('')}</select></label><label class="f grow"><span>Fecha límite</span><input type="date" name="limite"></label></div>
+  <label class="f"><span>Programar para (opcional)</span><input type="date" name="fecha_programada" min="${todayStr()}" value="${esc(pre.fecha_programada||'')}"><span class="small muted">Aparece en el calendario; la empresa confirma la visita.</span></label>
+  <div id="oAviso">${camposAviso(pre, S.activos[pre.activo_id])}</div>
   <button class="btn full">Crear y asignar</button></form>`);
-  $('#fO',m).addEventListener('submit', async e=>{ e.preventDefault(); const d=formData(e.target); const b=$('button.full',e.target); busy(b,true); try{ const emp=S.empresas[d.empresa_id]?.nombre||''; const rows=await q(T('ot').insert({titulo:d.titulo.trim(), descripcion:d.descripcion.trim(), empresa_id:d.empresa_id, activo_id:d.activo_id||null, prioridad:d.prioridad, limite:d.limite||null, incidencia_id:pre.incidencia_id||null, preventiva:!!pre.preventiva, fotos_antes:pre.fotos_antes||[], estado:'asignada', uid:S.uid, historial:[{ts:now(),uid:S.uid,accion:'Creada y asignada a '+emp}]}).select());
+  enlazarAviso(m);
+  $('[name=activo_id]',m).addEventListener('change',e=>{ const t=$('[name=aviso_texto]',m), a=S.activos[e.target.value]; if(!t.dataset.tocado){ t.value=avisoSugerido(a,$('[name=titulo]',m).value); if(!$('[name=aviso_residentes]',m).dataset.tocado) { const on=AFECTA_A_TODOS.test((a?.nombre||'')+' '+$('[name=titulo]',m).value); $('[name=aviso_residentes]',m).checked=on; $('.avisoMas',m).style.display=on?'':'none'; } } });
+  $('[name=aviso_texto]',m).addEventListener('input',e=>{ e.target.dataset.tocado='1'; }); $('[name=aviso_residentes]',m).addEventListener('change',e=>{ e.target.dataset.tocado='1'; });
+  $('#fO',m).addEventListener('submit', async e=>{ e.preventDefault(); const d=formData(e.target); const b=$('button.full',e.target); busy(b,true); try{ const emp=S.empresas[d.empresa_id]?.nombre||''; const rows=await q(T('ot').insert({titulo:d.titulo.trim(), descripcion:d.descripcion.trim(), empresa_id:d.empresa_id, activo_id:d.activo_id||null, prioridad:d.prioridad, limite:d.limite||null, fecha_programada:d.fecha_programada||null, ...datosAviso(d), incidencia_id:pre.incidencia_id||null, preventiva:!!pre.preventiva, fotos_antes:pre.fotos_antes||[], estado:'asignada', uid:S.uid, historial:[{ts:now(),uid:S.uid,accion:'Creada y asignada a '+emp+(d.fecha_programada?', programada para el '+fmtDay(d.fecha_programada):'')}]}).select());
     const ot=rows[0];
     if(pre.incidencia_id){ const inc=await q(T('incidencias').select('*').eq('id',pre.incidencia_id).maybeSingle()); if(inc) await q(T('incidencias').update({ot_id:ot.id, estado:inc.estado==='abierta'?'en_curso':inc.estado, historial:[...(inc.historial||[]),{ts:now(),uid:S.uid,accion:'OT creada para '+emp}]}).eq('id',inc.id)); }
     closeModal(); toast('OT creada'); location.hash='#mantencion--'+ot.id; }catch(err){ toast('Error: '+errMsg(err)); busy(b,false); } });
@@ -2333,7 +2801,7 @@ function detalleOT(o){
   const hist=(accion,extra={})=>[...(o.historial||[]),{ts:now(),uid:S.uid,accion,...extra}];
   const m=modal(`<h3>${esc(o.titulo)}</h3><div class="row wrap" style="gap:6px;margin-bottom:8px">${pillOf(EST_OT,o.estado)}${pillOf(PRIO,o.prioridad)}${o.preventiva?'<span class="pill mu">Preventiva</span>':''}</div>
   <p style="white-space:pre-wrap">${esc(o.descripcion)}</p>
-  <div class="small muted">🏢 ${esc(S.empresas[o.empresa_id]?.nombre||'—')}${o.activo_id?' · 🔩 '+esc(S.activos[o.activo_id]?.nombre||''):''}${o.limite?' · límite '+fmtDay(o.limite):''}${o.fecha_agendada?' · agendada '+fmtDay(o.fecha_agendada)+' '+esc(o.hora_agendada||''):''}${o.incidencia_id&&!emp?` · <a href="#incidencias--${esc(o.incidencia_id)}">Ver incidencia</a>`:''}</div>
+  <div class="small muted">🏢 ${esc(S.empresas[o.empresa_id]?.nombre||'—')}${o.activo_id?' · 🔩 '+esc(S.activos[o.activo_id]?.nombre||''):''}${o.limite?' · límite '+fmtDay(o.limite):''}${o.fecha_agendada?' · agendada '+fmtDay(o.fecha_agendada)+' '+esc(o.hora_agendada||''):o.fecha_programada?' · programada para el '+fmtDay(o.fecha_programada)+' (falta que la empresa confirme)':''}${o.aviso_residentes?`<br>📣 ${o.aviso_fecha?'Los residentes fueron avisados para el '+fmtDay(o.aviso_fecha):'Se avisará a los residentes cuando se confirme la visita'}`:''}${o.incidencia_id&&!emp?` · <a href="#incidencias--${esc(o.incidencia_id)}">Ver incidencia</a>`:''}</div>
   ${o.fotos_antes?.length?`<div class="small" style="margin-top:8px"><b>Antes</b></div><div class="photos">${o.fotos_antes.map(f=>`<img data-f="${esc(f)}" data-img="${esc(f)}">`).join('')}</div>`:''}
   ${o.fotos_despues?.length?`<div class="small" style="margin-top:8px"><b>Después</b></div><div class="photos">${o.fotos_despues.map(f=>`<img data-f="${esc(f)}" data-img="${esc(f)}">`).join('')}</div>`:''}
   ${o.informe?`<div class="card" style="margin-top:10px"><b>Informe técnico</b><div style="white-space:pre-wrap">${esc(o.informe)}</div>${Number(o.costo)?`<div class="small muted">Costo informado: ${clp(o.costo)}</div>`:''}${o.factura?`<a data-f="${esc(o.factura)}" target="_blank">Ver documento adjunto</a>`:''}</div>`:''}
@@ -2344,13 +2812,21 @@ function detalleOT(o){
   </div>`:''}
   ${adm?`<h2>Acciones de administración</h2><div class="row wrap" style="gap:6px">
     ${o.estado==='cierre_tecnico'?`<button class="btn ok sm" data-a="aprobar">Aprobar y cerrar</button><button class="btn dan sm" data-a="devolver">Devolver a terreno</button>`:''}
+    ${OT_MOVIBLE.includes(o.estado)||o.estado==='en_terreno'?`<button class="btn sec sm" data-a="aviso">📣 Aviso a residentes</button>`:''}
+    ${OT_MOVIBLE.includes(o.estado)?`<button class="btn sec sm" data-a="programar">📅 ${o.fecha_programada||o.fecha_agendada?'Reprogramar':'Programar fecha'}</button>`:''}
     ${o.estado!=='aprobada'?`<button class="btn sec sm" data-a="reasignar">${o.estado==='rechazada'?'Asignar a otra empresa':'Reasignar empresa'}</button>`:''}
   </div>`:''}
   <h2>Historial</h2><div class="timeline">${(o.historial||[]).slice().reverse().map(h=>`<div><b>${esc(h.accion)}</b> <span class="muted">· ${esc(userName(h.uid))} · ${fmtDate(h.ts)}</span>${h.nota?'<br>'+esc(h.nota):''}</div>`).join('')}</div>`);
   m.addEventListener('click', async e=>{ const img=e.target.closest('[data-img]'); if(img) return viewImg(img.dataset.img); const b=e.target.closest('[data-a]'); if(!b) return; const a=b.dataset.a; try{
     if(a==='aceptar'){ await upd({estado:'aceptada', historial:hist('Aceptada por la empresa')}); }
     if(a==='rechazar'){ const n=await askText('Motivo del rechazo'); if(n===null) return; await upd({estado:'rechazada', historial:hist('Rechazada por la empresa',{nota:n})}); }
-    if(a==='agendar'){ const mm=modal(`<h3>Agendar visita</h3><form id="fAg"><div class="row"><label class="f grow"><span>Fecha</span><input type="date" name="f" required min="${todayStr()}"></label><label class="f grow"><span>Hora</span><input type="time" name="h"></label></div><button class="btn full">Agendar</button></form>`); $('#fAg',mm).addEventListener('submit', async ev=>{ ev.preventDefault(); const d=formData(ev.target); try{ await upd({estado:'agendada', fecha_agendada:d.f, hora_agendada:d.h, historial:hist('Visita agendada '+d.f+' '+d.h)}); closeModal(); toast('Agendada'); }catch(err){ toast(errMsg(err)); } }); return; }
+    if(a==='agendar'){ const mm=modal(`<h3>Agendar visita</h3><form id="fAg"><div class="row"><label class="f grow"><span>Fecha</span><input type="date" name="f" required min="${todayStr()}" value="${esc((o.fecha_agendada||o.fecha_programada||'')>=todayStr()?(o.fecha_agendada||o.fecha_programada):'')}"></label><label class="f grow"><span>Hora</span><input type="time" name="h" value="${esc(o.hora_agendada||'')}"></label></div>${o.fecha_programada?`<p class="small muted">La administración la programó para el ${fmtDay(o.fecha_programada)}.</p>`:''}<button class="btn full">Agendar</button></form>`); $('#fAg',mm).addEventListener('submit', async ev=>{ ev.preventDefault(); const d=formData(ev.target); try{ await upd({estado:'agendada', fecha_agendada:d.f, hora_agendada:d.h, historial:hist('Visita agendada '+d.f+' '+d.h)}); closeModal(); toast('Agendada'); }catch(err){ toast(errMsg(err)); } }); return; }
+    if(a==='programar'){ const mm=modal(`<h3>${o.fecha_programada||o.fecha_agendada?'Reprogramar':'Programar'} mantención</h3><form id="fPg"><div class="row"><label class="f grow"><span>Fecha</span><input type="date" name="f" required min="${todayStr()}" value="${esc(o.fecha_agendada||o.fecha_programada||'')}"></label><label class="f grow"><span>Hora (si la confirmas)</span><input type="time" name="h" value="${esc(o.hora_agendada||'')}"></label></div>
+      <label class="row" style="gap:8px;margin:4px 0 10px"><input type="checkbox" name="conf" ${o.fecha_agendada?'checked':''}><span class="small">Ya acordé la fecha y la hora con la empresa (confirmar la visita)${o.aviso_residentes?': se avisa a los residentes':''}</span></label>
+      ${o.fecha_agendada?'<p class="small muted">Si no la marcas, la empresa deberá confirmar la nueva fecha.</p>':'<p class="small muted">Si la empresa no usa la app, marca la confirmación cuando acuerdes la visita con ella.</p>'}<button class="btn full">Guardar</button></form>`);
+      $('#fPg',mm).addEventListener('submit', async ev=>{ ev.preventDefault(); const d=formData(ev.target); if(await programarOT(o, d.f, d.h, !!d.conf)) closeModal(); }); return; }
+    if(a==='aviso'){ const mm=modal(`<h3>📣 Aviso a residentes</h3><form id="fAv">${camposAviso({...o, aviso_residentes:!!o.aviso_residentes}, S.activos[o.activo_id])}${o.aviso_fecha?`<p class="small muted">Ya se avisó para el ${fmtDay(o.aviso_fecha)}. Cambiar el mensaje no envía otro aviso; se usa en los siguientes (cambio de fecha y recordatorio).</p>`:''}<button class="btn full">Guardar</button></form>`); enlazarAviso(mm);
+      $('#fAv',mm).addEventListener('submit', async ev=>{ ev.preventDefault(); const d=datosAviso(formData(ev.target)); try{ await upd({...d, historial:hist(d.aviso_residentes?'Aviso a residentes activado':'Aviso a residentes desactivado')}); closeModal(); toast(d.aviso_residentes?(o.fecha_agendada&&!o.aviso_fecha?'Aviso publicado en Comunicados':'Guardado'):'Sin aviso a residentes'); }catch(err){ toast(errMsg(err)); } }); return; }
     if(a==='llegada'){ await upd({estado:'en_terreno', llegada:now(), historial:hist('Técnico en terreno')}); }
     if(a==='cerrar'){ const mm=modal(`<h3>Cierre técnico</h3><form id="fCi"><label class="f"><span>Informe de trabajos realizados</span><textarea name="inf" required style="min-height:120px"></textarea></label><label class="f"><span>Costo (CLP, opcional)</span><input type="text" inputmode="numeric" data-clp name="costo"></label><label class="f"><span>Fotos después</span><input type="file" name="fotos" accept="image/*" capture="environment" multiple></label><label class="f"><span>Cotización / factura (PDF, opcional)</span><input type="file" name="doc" accept="application/pdf,image/*"></label><button class="btn full" id="sCi">Enviar cierre</button></form>`); $('#fCi',mm).addEventListener('submit', async ev=>{ ev.preventDefault(); busy($('#sCi',mm),true,'Subiendo…'); const d=formData(ev.target); try{ const fotos=await subirFotos($('[name=fotos]',mm),'ot'); const df=$('[name=doc]',mm).files[0]; const factura=df?await uploadFile(df,'ot'):''; await upd({estado:'cierre_tecnico', salida:now(), informe:d.inf.trim(), costo:Number(d.costo)||0, fotos_despues:[...(o.fotos_despues||[]),...fotos], factura:factura||o.factura||'', historial:hist('Cierre técnico enviado')}); closeModal(); toast('Cierre enviado a administración'); }catch(err){ toast(errMsg(err)); busy($('#sCi',mm),false); } }); return; }
     if(a==='aprobar'){ await upd({estado:'aprobada', aprobado_at:now(), historial:hist('Aprobada por administración')}); if(o.incidencia_id){ const inc=await q(T('incidencias').select('*').eq('id',o.incidencia_id).maybeSingle()); if(inc) await q(T('incidencias').update({estado:'resuelta', historial:[...(inc.historial||[]),{ts:now(),uid:S.uid,accion:'OT aprobada → resuelta'}]}).eq('id',inc.id)); } if(o.preventiva&&o.activo_id) await q(T('activos').update({ultima_mantencion:todayStr()}).eq('id',o.activo_id)); }

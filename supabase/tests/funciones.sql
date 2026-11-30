@@ -758,3 +758,164 @@ select t.falla(format($$update incidencias set historial = '[{"t":"otra cosa"}]'
 update incidencias set historial = historial || '[{"t":"comentario"}]' where id = :'inc';
 select t.ok((select jsonb_array_length(historial) = 2 from incidencias where id = :'inc'), 'pero sí agregar al historial');
 \echo 'OK: correcciones de la revisión de seguridad'
+
+-- ============ calendario de mantenciones ============
+\set m1 '00000000-0000-0000-0000-0000000000b1'
+reset role; select set_config('request.jwt.claim.sub', '', false);
+insert into auth.users (id, email) values (:'m1', 'tecnico@ejemplo.cl');
+select t.soy(:'m1'); insert into usuarios (id, edificio_id, nombre) values (:'m1', :'ea', 'Tomás Técnico');
+select t.soy(:'a1');
+insert into empresas (nombre, rubro) values ('Bombas Ltda', 'bombas') returning id as emp \gset
+update usuarios set estado = 'activo', rol = 'mantencion', empresa_id = :'emp' where id = :'m1';
+insert into ot (titulo, descripcion, empresa_id, preventiva, fecha_programada, uid) values ('Mantención bombas', 'Preventiva', :'emp', true, public.hoy() + 7, :'a1') returning id as otm \gset
+select t.soy(:'m1');
+select t.ok((select fecha_programada = public.hoy() + 7 from ot where id = :'otm'), 'la empresa ve la fecha programada de su orden');
+update ot set fecha_programada = public.hoy() + 1 where id = :'otm';
+select t.ok((select fecha_programada = public.hoy() + 7 from ot where id = :'otm'), 'la empresa no cambia la fecha que programó la administración');
+update ot set estado = 'aceptada' where id = :'otm';
+update ot set estado = 'agendada', fecha_agendada = public.hoy() + 8, hora_agendada = '10:00' where id = :'otm';
+select t.ok((select estado = 'agendada' and fecha_agendada = public.hoy() + 8 from ot where id = :'otm'), 'la empresa confirma la visita con su fecha');
+select t.soy(:'a1');
+update ot set fecha_programada = public.hoy() + 10, fecha_agendada = null, hora_agendada = null, estado = 'aceptada' where id = :'otm';
+select t.ok((select estado = 'aceptada' and fecha_programada = public.hoy() + 10 and fecha_agendada is null from ot where id = :'otm'), 'la administración reprograma y la empresa debe confirmar de nuevo');
+select t.soy(:'a5'); select t.ok((select count(*) = 1 from ot where id = :'otm'), 'el comité ve el calendario');
+select t.soy(:'a2'); select t.ok((select count(*) = 0 from ot), 'los residentes no ven las órdenes');
+\echo 'OK: calendario de mantenciones'
+
+-- ============ aviso a los residentes y visita en portería ============
+select t.soy(:'a1');
+update ot set aviso_residentes = true, aviso_texto = 'Los ascensores no funcionarán durante la mañana.', aviso_correo = true where id = :'otm';
+select t.ok(not exists (select 1 from comunicados where titulo like '🔧%'), 'sin visita confirmada todavía no se avisa');
+select t.soy(:'m1');
+update ot set aviso_residentes = false where id = :'otm';
+update ot set estado = 'agendada', fecha_agendada = public.hoy() + 9, hora_agendada = '09:00' where id = :'otm';
+select t.ok((select aviso_residentes and aviso_fecha = public.hoy() + 9 from ot where id = :'otm'), 'la empresa no quita el aviso, y al confirmar la visita se avisa');
+select t.soy(:'a2');
+select id as com_ot from comunicados where titulo like '🔧 Mantención%' \gset
+select t.ok((select count(*) = 1 from comunicados where titulo like '🔧 Mantención%' and cuerpo like 'Los ascensores no funcionarán%' and cuerpo like '%desde las 09:00.%'), 'los residentes reciben un comunicado con la fecha y la hora');
+reset role; select set_config('request.jwt.claim.sub', '', false);
+select t.ok((select count(*) > 0 from correos where referencia = 'comunicados/' || :'com_ot'), 'y, si se eligió, por correo');
+select t.soy(:'a4');
+select t.ok((select count(*) = 1 from proveedor_ingresos where ot_id = :'otm' and estado = 'programado' and programado = public.hoy() + 9 and empresa = 'Bombas Ltda' and nota = 'Visita a las 09:00'), 'conserjería espera la visita en Ingresos');
+select t.soy(:'m1'); update ot set fecha_agendada = public.hoy() + 11 where id = :'otm';
+select t.soy(:'a2'); select t.ok((select count(*) = 1 from comunicados where titulo like '🔧 Cambio de fecha%' and cuerpo like '%Reemplaza al aviso anterior%'), 'un cambio de fecha se vuelve a avisar');
+select t.soy(:'a4'); select t.ok((select count(*) = 1 and min(programado) = public.hoy() + 11 from proveedor_ingresos where ot_id = :'otm'), 'y la portería se actualiza, sin duplicar');
+select t.soy(:'a1'); update ot set fecha_agendada = null, hora_agendada = null, estado = 'aceptada', fecha_programada = public.hoy() + 14 where id = :'otm';
+select t.soy(:'a2'); select t.ok(exists (select 1 from comunicados where titulo like '🔧 Postergada%'), 'si se reprograma sin fecha confirmada, se avisa que se postergó');
+select t.soy(:'a4'); select t.ok(not exists (select 1 from proveedor_ingresos where ot_id = :'otm'), 'y sale de los programados de portería');
+select t.soy(:'a1'); update ot set estado = 'agendada', fecha_agendada = public.hoy() + 1, hora_agendada = '' where id = :'otm';
+select t.ok((select aviso_fecha = public.hoy() + 1 from ot where id = :'otm'), 'la administración puede confirmar la visita ella misma');
+reset role; select set_config('request.jwt.claim.sub', '', false);
+select t.ok(privado.recordar_mantenciones((public.hoy() + time '12:00') at time zone 'America/Santiago') = 0, 'el recordatorio no sale antes de la tarde');
+select t.ok(privado.recordar_mantenciones((public.hoy() + time '20:00') at time zone 'America/Santiago') = 1, 'la tarde anterior se recuerda');
+select t.ok(privado.recordar_mantenciones((public.hoy() + time '21:00') at time zone 'America/Santiago') = 0, 'una sola vez');
+select t.soy(:'a2'); select t.ok((select count(*) = 0 from ot) and (select count(*) = 0 from proveedor_ingresos), 'los residentes no ven las órdenes ni la portería');
+\echo 'OK: aviso a los residentes y visita en portería'
+
+-- ============ chat de la comunidad (cifrado de extremo a extremo) ============
+-- En SQL no se cifra de verdad: se usan valores de prueba. Lo que se prueba son las reglas del servidor.
+reset role; select set_config('request.jwt.claim.sub', '', false);
+create or replace function t.llave(semilla text) returns text language sql as $$ select encode(sha256(convert_to(semilla, 'UTF8')) || sha256(convert_to(semilla || '2', 'UTF8')), 'base64') $$;
+create or replace function t.clave_para(u uuid) returns jsonb language sql security definer as $$
+  select jsonb_build_object('uid', u, 'clave', 'Q0xBVkVDSUZSQURB', 'iv', 'aXZpdml2aXZpdml2', 'para_huella', (select huella from public.chat_llaves where uid = u)) $$;
+grant execute on function t.llave(text), t.clave_para(uuid) to authenticated;
+select t.soy(:'a2');
+select t.falla($$insert into chat_mensajes (texto) values ('hola')$$, 'un mensaje sin cifrar');
+insert into chat_llaves (uid, publica, privada, iv, sal, iter) values (auth.uid(), t.llave('rita'), 'cifrada', 'iv', 'sal', 600000);
+select t.ok((select length(huella) = 24 from chat_llaves where uid = auth.uid()), 'la huella de la llave la calcula la base');
+select public.chat_nueva_version(1, jsonb_build_array(t.clave_para(:'a2')));
+select t.ok((select count(*) = 1 from chat_mensajes where sistema and texto like '%cifrado de extremo a extremo%'), 'la primera llave activa el chat cifrado y se anuncia');
+insert into chat_mensajes (texto, version, iv, ct) values ('esto no se guarda', 1, 'aXY=', 'Q0lGUkFETw==') returning id as cm1 \gset
+select t.ok((select texto = '' and ct = 'Q0lGUkFETw==' and autor = 'Rita' and depto = '101' from chat_mensajes where id = :'cm1'), 'el servidor guarda solo el texto cifrado (y el autor lo pone la base)');
+select t.falla($$insert into chat_mensajes (version, iv, ct) values (2, 'aXY=', 'Q0k=')$$, 'cifrar con una llave que no es la vigente');
+select t.falla(format($$update chat_mensajes set ct = 'b3Rybw==' where id = %L$$, :'cm1'), 'editar un mensaje');
+select t.soy(:'a3');
+insert into chat_llaves (uid, publica, privada, iv, sal, iter) values (auth.uid(), t.llave('pedro'), 'cifrada', 'iv', 'sal', 600000);
+select t.ok((select count(*) = 1 from chat_llaves), 'cada uno ve solo su propia llave (la privada va cifrada con su contraseña)');
+select t.falla($$insert into chat_mensajes (version, iv, ct) values (1, 'aXY=', 'Q0k=')$$, 'escribir sin haber recibido la llave del chat');
+select t.falla($$select public.chat_nueva_version(2, jsonb_build_array(t.clave_para(auth.uid())))$$, 'crear una llave propia para saltarse la entrega');
+select t.ok((select (x ->> 'version')::int = 1 and exists (select 1 from jsonb_array_elements(x -> 'miembros') m where m ->> 'nombre' = 'Pedro' and not (m ->> 'tiene')::boolean)
+  from public.chat_estado() x), 'el estado indica a quién le falta la llave');
+select t.soy(:'a2'); select public.chat_entregar(1, jsonb_build_array(t.clave_para(:'a3')));
+select t.ok((select count(*) = 1 from chat_mensajes where sistema and texto like '%Pedro (102) entró al chat%'), 'quien recibe la llave entra al chat, a la vista de todos');
+select t.soy(:'a3'); insert into chat_mensajes (version, iv, ct, responde_a) values (1, 'aXY=', 'UkVTUFVFU1RB', :'cm1') returning id as cm2 \gset
+select t.ok((select count(*) = 1 from chat_claves), 'cada uno lee solo la llave cifrada para él');
+select t.falla(format($$update chat_mensajes set oculto = true where id = %L$$, :'cm1'), 'retirar el mensaje de otra persona');
+select t.soy(:'a1'); select t.ok((select count(*) = 0 from chat_mensajes), 'la administración no ve el chat si el comité no la invita');
+select t.falla($$select public.chat_estado()$$, 'la administración consulta quién participa sin invitación');
+select t.falla(format($$update edificios set comunidad = '{"admin_en_chat":true}' where id = %L$$, :'ea'), 'la administración se invita sola editando el edificio');
+select t.falla($$select public.configurar_chat(true, false)$$, 'la administración se invita sola');
+insert into chat_llaves (uid, publica, privada, iv, sal, iter) values (auth.uid(), t.llave('andrea'), 'cifrada', 'iv', 'sal', 600000);
+select t.soy(:'a4'); select t.ok((select count(*) = 0 from chat_mensajes), 'tampoco la conserjería');
+select t.soy(:'m1'); select t.ok((select count(*) = 0 from chat_mensajes), 'ni las empresas de mantención');
+select t.soy(:'a5');
+insert into chat_llaves (uid, publica, privada, iv, sal, iter) values (auth.uid(), t.llave('cora'), 'cifrada', 'iv', 'sal', 600000);
+select t.soy(:'a2'); select public.chat_entregar(1, jsonb_build_array(t.clave_para(:'a5')));
+select t.soy(:'a5'); select public.configurar_chat(true, false);
+select t.ok((select count(*) = 1 from chat_mensajes where sistema and texto like '%invitó a la administración%'), 'el comité invita a la administración y queda anunciado');
+select t.soy(:'a2'); select t.ok(public.chat_entregar(1, jsonb_build_array(t.clave_para(:'a1'))) = 0, 'un vecino no le entrega la llave a la administración: lo decide el comité');
+select t.soy(:'a1'); select t.falla($$select public.chat_nueva_version(2, jsonb_build_array(t.clave_para(auth.uid())))$$, 'la administración crea una llave propia');
+select t.falla($$insert into chat_mensajes (version, iv, ct) values (1, 'aXY=', 'Q0k=')$$, 'la administración escribe antes de recibir la llave');
+select t.soy(:'a5'); select t.ok(public.chat_entregar(1, jsonb_build_array(t.clave_para(:'a1'))) = 1, 'alguien del comité le entrega la llave');
+select t.soy(:'a1'); select t.ok((select count(*) >= 3 from chat_mensajes) and (select count(*) = 1 from chat_claves), 'invitada, la administración recibe la llave y lee el chat');
+insert into chat_mensajes (version, iv, ct) values (1, 'aXY=', 'R1JBQ0lBUw==');
+select t.soy(:'a5'); update chat_mensajes set oculto = true, oculto_motivo = 'Datos personales de un tercero' where id = :'cm2';
+select t.ok((select oculto and ct is null and oculto_motivo = 'Retirado por el comité: Datos personales de un tercero' from chat_mensajes where id = :'cm2'), 'el comité retira un mensaje: queda el aviso, sin el contenido');
+select t.ok((select ct = 'UkVTUFVFU1RB' and version = 1 from chat_retirados where mensaje_id = :'cm2'), 'el comité conserva el mensaje (cifrado: lo lee con su llave)');
+select t.soy(:'a3'); select t.ok((select count(*) = 0 from chat_retirados), 'nadie más lo ve');
+select t.soy(:'a2'); update chat_mensajes set oculto = true where id = :'cm1';
+select t.ok((select oculto_motivo = 'Retirado por su autor' from chat_mensajes where id = :'cm1'), 'el autor retira su propio mensaje');
+select t.soy(:'a5'); select public.configurar_chat(false, false);
+select t.soy(:'a1'); select t.ok((select count(*) = 0 from chat_mensajes) and (select count(*) = 0 from chat_claves), 'el comité saca a la administración y deja de ver el chat');
+select t.soy(:'a2');
+select t.falla($$insert into chat_mensajes (version, iv, ct) values (1, 'aXY=', 'Q0k=')$$, 'seguir usando la llave que conoce quien salió');
+select t.ok((select (x ->> 'renovar')::boolean from public.chat_estado() x), 'el estado pide renovar la llave');
+select public.chat_nueva_version(2, jsonb_build_array(t.clave_para(:'a2'), t.clave_para(:'a3'), t.clave_para(:'a5'), t.clave_para(:'a1')));
+reset role; select set_config('request.jwt.claim.sub', '', false);
+select t.ok((select count(*) = 3 and bool_and(uid <> :'a1') from chat_claves where version = 2), 'la llave nueva no incluye a quien salió (aunque se la intenten dar)');
+select t.soy(:'a2'); insert into chat_mensajes (version, iv, ct) values (2, 'aXY=', 'TlVFVk8=');
+select t.ok((select count(*) = 1 from chat_mensajes where sistema and texto like '%Se renovó la llave%'), 'la renovación se anuncia');
+select t.soy(:'a3'); update chat_llaves set publica = t.llave('pedro-telefono-nuevo') where uid = auth.uid();
+select t.ok((select count(*) = 0 from chat_claves) and exists (select 1 from chat_mensajes where sistema and texto like '%La llave de seguridad de Pedro (102) cambió%'), 'si cambia la llave de alguien, pierde las anteriores y todos lo ven');
+select t.soy(:'a2'); select t.ok(public.chat_entregar(2, jsonb_build_array(t.clave_para(:'a3'))) = 1, 'y se le vuelve a entregar la vigente');
+reset role; select set_config('request.jwt.claim.sub', '', false);
+select t.ok((select count(*) = 0 from auditoria where tabla in ('chat_mensajes','chat_retirados','chat_llaves','chat_claves')), 'el chat no pasa por la bitácora de auditoría');
+\echo 'OK: chat de la comunidad'
+
+-- ============ avisos entre vecinos ============
+select t.soy(:'a2');
+insert into mercado_avisos (tipo, titulo, descripcion, precio, contacto, vence) values ('venta', 'Bicicleta aro 26', 'Poco uso', 80000, 'WhatsApp +56 9 1234 5678', public.hoy() + 365) returning id as av1 \gset
+select t.ok((select autor = 'Rita' and depto = '101' and vence = public.hoy() + 60 and estado = 'activo' from mercado_avisos where id = :'av1'), 'el aviso queda a nombre de su autor y vence a los 60 días como máximo');
+insert into mercado_avisos (tipo, titulo, precio) values ('regalo', 'Cuna de madera', 5000) returning id as av2 \gset
+select t.ok((select precio is null from mercado_avisos where id = :'av2'), 'un regalo no tiene precio');
+select t.falla(format($$insert into mercado_avisos (titulo, fotos) values ('Silla', array[%L])$$, :'ea' || '/logo/x.png'), 'un aviso con fotos de otra carpeta');
+select t.soy(:'a3'); update mercado_avisos set precio = 1 where id = :'av1';
+select t.ok((select precio = 80000 from mercado_avisos where id = :'av1'), 'otro vecino no modifica el aviso');
+select t.soy(:'a5'); update mercado_avisos set oculto = true, oculto_motivo = 'Venta no permitida', precio = 1 where id = :'av2';
+select t.ok((select oculto and oculto_motivo = 'Venta no permitida' and precio is null from mercado_avisos where id = :'av2'), 'el comité oculta un aviso (sin cambiar su contenido)');
+select t.soy(:'a3'); select t.ok((select count(*) = 1 from mercado_avisos), 'los vecinos no ven los avisos ocultos');
+select t.soy(:'a2'); select t.ok((select count(*) = 2 from mercado_avisos), 'su autor sí');
+update mercado_avisos set oculto = false where id = :'av2';
+select t.ok((select oculto from mercado_avisos where id = :'av2'), 'el autor no puede volver a mostrar un aviso oculto');
+update mercado_avisos set estado = 'reservado' where id = :'av1';
+select t.soy(:'a4'); select t.ok((select count(*) = 1 from mercado_avisos), 'la conserjería ve los avisos');
+select t.falla($$insert into mercado_avisos (titulo) values ('Servicio de conserjería')$$, 'la conserjería publica avisos');
+select t.soy(:'m1'); select t.ok((select count(*) = 0 from mercado_avisos), 'las empresas de mantención no ven los avisos');
+\echo 'OK: avisos entre vecinos'
+
+-- ============ técnicos recomendados ============
+select t.soy(:'a3');
+insert into tecnicos (nombre, oficio, telefono, sec, nota) values ('Juan Gasfíter', 'gasfiter', '+56 9 8765 4321', true, 'Puntual, cobra justo') returning id as tc1 \gset
+select t.falla($$insert into tecnicos (nombre, oficio) values ('X', 'astronauta')$$, 'un oficio que no está en la lista');
+insert into tecnico_opiniones (tecnico_id, nota, comentario) values (:'tc1', 5, 'Arregló el calefont en una hora');
+select t.falla(format($$insert into tecnico_opiniones (tecnico_id, nota) values (%L, 4)$$, :'tc1'), 'opinar dos veces sobre el mismo técnico');
+select t.soy(:'a2'); insert into tecnico_opiniones (tecnico_id, nota, comentario) values (:'tc1', 4, 'Bien');
+select t.falla(format($$insert into tecnico_opiniones (tecnico_id, nota) values (%L, 6)$$, :'tc1'), 'una nota mayor que 5');
+update tecnicos set telefono = '000' where id = :'tc1';
+select t.ok((select telefono = '+56 9 8765 4321' from tecnicos where id = :'tc1'), 'solo quien lo recomendó cambia sus datos');
+select t.ok((select round(avg(nota), 1) = 4.5 and count(*) = 2 from tecnico_opiniones where tecnico_id = :'tc1'), 'las opiniones se promedian');
+select t.soy(:'a4'); select t.ok((select count(*) = 1 from tecnicos), 'la conserjería los ve (útil en una emergencia)');
+select t.soy(:'a1'); update tecnicos set oculto = true, oculto_motivo = 'Pidió que lo sacaran' where id = :'tc1';
+select t.soy(:'a2'); select t.ok((select count(*) = 0 from tecnicos), 'la administración o el comité pueden ocultar un técnico');
+select t.falla(format($$insert into tecnico_opiniones (tecnico_id, nota) values (%L, 1)$$, :'tc1'), 'opinar sobre un técnico oculto');
+\echo 'OK: técnicos recomendados'

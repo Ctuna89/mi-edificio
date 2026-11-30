@@ -380,6 +380,16 @@ create table if not exists public.ot (
   ts             timestamptz default now(),
   aprobado_at    timestamptz
 );
+-- Fecha en que la administración planifica la orden (calendario de mantenciones). La visita confirmada por la
+-- empresa va en fecha_agendada; mientras no la confirme, el calendario muestra esta.
+alter table public.ot add column if not exists fecha_programada date;
+-- Aviso a la comunidad (p. ej. mantención de ascensores): al confirmarse la visita se publica un comunicado
+-- (y, si se elige, por correo), y la tarde anterior un recordatorio. aviso_fecha es la fecha ya avisada.
+alter table public.ot add column if not exists aviso_residentes boolean not null default false;
+alter table public.ot add column if not exists aviso_texto      text not null default '';
+alter table public.ot add column if not exists aviso_correo     boolean not null default false;
+alter table public.ot add column if not exists aviso_fecha      date;
+alter table public.ot add column if not exists aviso_recordado  date;
 
 -- Encuestas del comité: un voto por unidad (depto), modificable mientras esté abierta
 create table if not exists public.encuestas (
@@ -1129,6 +1139,120 @@ create table if not exists public.proveedor_ingresos (
   ts          timestamptz default now()
 );
 create index if not exists proveedor_ingresos_idx on public.proveedor_ingresos (edificio_id, estado, programado);
+-- Visita técnica de una orden de trabajo: conserjería la espera en Ingresos el día confirmado
+alter table public.proveedor_ingresos add column if not exists ot_id uuid references public.ot(id) on delete set null;
+
+-- ---------- Comunidad: chat de vecinos, avisos entre vecinos y técnicos recomendados ----------
+-- Quién participa del chat, además de residentes, propietarios y comité, lo decide el comité (configurar_chat).
+alter table public.edificios add column if not exists comunidad jsonb not null default '{"admin_en_chat":false,"conserjeria_en_chat":false}'::jsonb;
+create table if not exists public.chat_mensajes (
+  id            uuid primary key default gen_random_uuid(),
+  edificio_id   uuid references public.edificios(id) on delete cascade,
+  uid           uuid references public.usuarios(id) on delete set null,
+  autor         text not null default '',
+  depto         text,
+  rol           rol_t,
+  sistema       boolean not null default false,          -- avisos del propio chat (quién entra o sale)
+  texto         text not null default '' check (length(texto) <= 2000),
+  foto          text not null default '',
+  responde_a    uuid references public.chat_mensajes(id) on delete set null,
+  ts            timestamptz not null default now(),
+  oculto        boolean not null default false,          -- retirado por su autor o por el comité (no se edita ni se borra)
+  oculto_por    uuid,
+  oculto_motivo text not null default '',
+  oculto_at     timestamptz
+);
+create index if not exists chat_mensajes_ts_idx on public.chat_mensajes (edificio_id, ts);
+-- Lo que decía un mensaje retirado: solo lo ve el comité (por si hay que revisar un abuso); se borra con el mensaje
+create table if not exists public.chat_retirados (
+  mensaje_id  uuid primary key references public.chat_mensajes(id) on delete cascade,
+  edificio_id uuid references public.edificios(id) on delete cascade,
+  texto       text not null default '',
+  foto        text not null default '',
+  ts          timestamptz not null default now()
+);
+-- Cifrado de extremo a extremo: los mensajes van cifrados (AES-256-GCM) con la llave del chat de su versión; el
+-- servidor nunca ve el texto ni las fotos. version/iv/ct: versión de la llave, vector inicial y texto cifrado (base64).
+alter table public.chat_mensajes  add column if not exists version int;
+alter table public.chat_mensajes  add column if not exists iv text;
+alter table public.chat_mensajes  add column if not exists ct text;
+alter table public.chat_retirados add column if not exists version int;
+alter table public.chat_retirados add column if not exists iv text;
+alter table public.chat_retirados add column if not exists ct text;
+-- Llave de cada cuenta (ECDH P-256): la pública, y la privada cifrada en el navegador con una llave derivada de la
+-- contraseña de la cuenta (PBKDF2), para abrirla en otro equipo. La privada cifrada solo la lee su dueño.
+create table if not exists public.chat_llaves (
+  uid         uuid primary key references public.usuarios(id) on delete cascade,
+  edificio_id uuid references public.edificios(id) on delete cascade,
+  publica     text not null check (length(publica) between 40 and 200),
+  huella      text not null default '',
+  privada     text not null check (length(privada) <= 1000),
+  iv          text not null,
+  sal         text not null,
+  iter        int not null check (iter >= 100000),
+  ts          timestamptz not null default now()
+);
+-- La llave del chat (una por versión) cifrada para cada participante: solo la lee su destinatario
+create table if not exists public.chat_claves (
+  edificio_id uuid references public.edificios(id) on delete cascade,
+  version     int not null check (version > 0),
+  uid         uuid not null references public.usuarios(id) on delete cascade,
+  clave       text not null,
+  iv          text not null,
+  de_uid      uuid,
+  de_publica  text not null,
+  para_huella text not null,
+  ts          timestamptz not null default now(),
+  primary key (edificio_id, version, uid)
+);
+-- Avisos entre vecinos (venta, regalo, busco, servicios, préstamo). La comunidad no participa en pagos.
+create table if not exists public.mercado_avisos (
+  id            uuid primary key default gen_random_uuid(),
+  edificio_id   uuid references public.edificios(id) on delete cascade,
+  uid           uuid references public.usuarios(id) on delete set null,
+  autor         text not null default '',
+  depto         text,
+  tipo          text not null default 'venta' check (tipo in ('venta','regalo','busco','servicio','prestamo')),
+  titulo        text not null check (length(trim(titulo)) between 3 and 120),
+  descripcion   text not null default '' check (length(descripcion) <= 2000),
+  precio        numeric(12,0) check (precio is null or precio >= 0),
+  contacto      text not null default '' check (length(contacto) <= 200),
+  fotos         text[] not null default '{}' check (cardinality(fotos) <= 6),
+  estado        text not null default 'activo' check (estado in ('activo','reservado','cerrado')),
+  vence         date not null default ((now() at time zone 'America/Santiago')::date + 30),
+  oculto        boolean not null default false,
+  oculto_motivo text not null default '',
+  ts            timestamptz not null default now()
+);
+-- Técnicos de confianza recomendados por los vecinos, con opiniones
+create table if not exists public.tecnicos (
+  id            uuid primary key default gen_random_uuid(),
+  edificio_id   uuid references public.edificios(id) on delete cascade,
+  uid           uuid references public.usuarios(id) on delete set null,
+  autor         text not null default '',
+  depto         text,
+  nombre        text not null check (length(trim(nombre)) between 2 and 120),
+  oficio        text not null,
+  telefono      text not null default '' check (length(telefono) <= 40),
+  sec           boolean not null default false,          -- instalador autorizado SEC (gas o electricidad)
+  nota          text not null default '' check (length(nota) <= 1000),
+  oculto        boolean not null default false,
+  oculto_motivo text not null default '',
+  ts            timestamptz not null default now()
+);
+create table if not exists public.tecnico_opiniones (
+  id          uuid primary key default gen_random_uuid(),
+  edificio_id uuid references public.edificios(id) on delete cascade,
+  tecnico_id  uuid not null references public.tecnicos(id) on delete cascade,
+  uid         uuid references public.usuarios(id) on delete set null,
+  autor       text not null default '',
+  depto       text,
+  nota        int not null check (nota between 1 and 5),
+  comentario  text not null default '' check (length(comentario) <= 1000),
+  oculto      boolean not null default false,
+  ts          timestamptz not null default now(),
+  unique (tecnico_id, uid)
+);
 
 
 -- Libro de novedades de conserjería: lo anotado no se edita ni se borra (se corrige con otra anotación).
@@ -1248,7 +1372,7 @@ begin
   end if;
 
   select id into def from public.edificios order by creado, id limit 1;
-  foreach t in array array['empresas','usuarios','unidades','gastos','gasto_unidades','reservas','incidencias','conversaciones','mensajes','comunicados','documentos','encomiendas','visitas','activos','registros','ot','encuestas','votos','push_subs','archivos_por_borrar','estacionamientos','estacionamiento_usos','pagos','convenios','convenio_cuotas','caja_movimientos','lecturas','fondos','fondo_movimientos','cargos','indicadores','multas_catalogo','infracciones','infraccion_eventos','infraccion_votos','contactos','auditoria','consentimientos','solicitudes_datos','polizas','siniestros','unidad_documentos','condiciones_especiales','suspensiones','suspension_votos','suspension_eventos','registro_personas','registro_confirmaciones','asambleas','asamblea_poderes','asamblea_asistencia','asamblea_mociones','asamblea_votos','correos','certificados','banco_movimientos','banco_pagadores','presupuestos','emergencia_responsables','emergencia_simulacros','proveedores','contratos','turnos','novedades','unidad_vehiculos','unidad_mascotas','unidad_espacios','comunicado_lecturas','usuario_unidades','proveedor_ingresos','plantillas','facturas','unidad_propietarios']
+  foreach t in array array['empresas','usuarios','unidades','gastos','gasto_unidades','reservas','incidencias','conversaciones','mensajes','comunicados','documentos','encomiendas','visitas','activos','registros','ot','encuestas','votos','push_subs','archivos_por_borrar','estacionamientos','estacionamiento_usos','pagos','convenios','convenio_cuotas','caja_movimientos','lecturas','fondos','fondo_movimientos','cargos','indicadores','multas_catalogo','infracciones','infraccion_eventos','infraccion_votos','contactos','auditoria','consentimientos','solicitudes_datos','polizas','siniestros','unidad_documentos','condiciones_especiales','suspensiones','suspension_votos','suspension_eventos','registro_personas','registro_confirmaciones','asambleas','asamblea_poderes','asamblea_asistencia','asamblea_mociones','asamblea_votos','correos','certificados','banco_movimientos','banco_pagadores','presupuestos','emergencia_responsables','emergencia_simulacros','proveedores','contratos','turnos','novedades','unidad_vehiculos','unidad_mascotas','unidad_espacios','comunicado_lecturas','usuario_unidades','proveedor_ingresos','plantillas','facturas','unidad_propietarios','chat_mensajes','chat_retirados','mercado_avisos','tecnicos','tecnico_opiniones','chat_llaves','chat_claves']
   loop
     execute format('alter table public.%I add column if not exists edificio_id uuid references public.edificios(id) on delete cascade', t);
     execute format('select count(*) from public.%I where edificio_id is null', t) into n;
@@ -1366,7 +1490,7 @@ $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['empresas','unidades','gastos','gasto_unidades','reservas','incidencias','conversaciones','mensajes','comunicados','documentos','encomiendas','visitas','activos','registros','ot','encuestas','votos','push_subs','archivos_por_borrar','estacionamientos','estacionamiento_usos','pagos','convenios','convenio_cuotas','caja_movimientos','lecturas','fondos','fondo_movimientos','cargos','indicadores','multas_catalogo','infracciones','infraccion_eventos','infraccion_votos','contactos','auditoria','consentimientos','solicitudes_datos','polizas','siniestros','unidad_documentos','condiciones_especiales','suspensiones','suspension_votos','suspension_eventos','registro_personas','registro_confirmaciones','asambleas','asamblea_poderes','asamblea_asistencia','asamblea_mociones','asamblea_votos','correos','certificados','banco_movimientos','banco_pagadores','presupuestos','emergencia_responsables','emergencia_simulacros','proveedores','contratos','turnos','novedades','unidad_vehiculos','unidad_mascotas','unidad_espacios','comunicado_lecturas','usuario_unidades','proveedor_ingresos','plantillas','facturas','unidad_propietarios']
+  foreach t in array array['empresas','unidades','gastos','gasto_unidades','reservas','incidencias','conversaciones','mensajes','comunicados','documentos','encomiendas','visitas','activos','registros','ot','encuestas','votos','push_subs','archivos_por_borrar','estacionamientos','estacionamiento_usos','pagos','convenios','convenio_cuotas','caja_movimientos','lecturas','fondos','fondo_movimientos','cargos','indicadores','multas_catalogo','infracciones','infraccion_eventos','infraccion_votos','contactos','auditoria','consentimientos','solicitudes_datos','polizas','siniestros','unidad_documentos','condiciones_especiales','suspensiones','suspension_votos','suspension_eventos','registro_personas','registro_confirmaciones','asambleas','asamblea_poderes','asamblea_asistencia','asamblea_mociones','asamblea_votos','correos','certificados','banco_movimientos','banco_pagadores','presupuestos','emergencia_responsables','emergencia_simulacros','proveedores','contratos','turnos','novedades','unidad_vehiculos','unidad_mascotas','unidad_espacios','comunicado_lecturas','usuario_unidades','proveedor_ingresos','plantillas','facturas','unidad_propietarios','chat_mensajes','chat_retirados','mercado_avisos','tecnicos','tecnico_opiniones','chat_llaves','chat_claves']
   loop
     execute format('alter table public.%I alter column edificio_id set default public.mi_edificio()', t);
   end loop;
@@ -1649,11 +1773,70 @@ begin
   new.empresa_id := old.empresa_id; new.titulo := old.titulo; new.descripcion := old.descripcion; new.uid := old.uid;
   new.incidencia_id := old.incidencia_id; new.activo_id := old.activo_id; new.preventiva := old.preventiva;
   new.prioridad := old.prioridad; new.limite := old.limite; new.aprobado_at := old.aprobado_at;
+  new.fecha_programada := old.fecha_programada;
+  new.aviso_residentes := old.aviso_residentes; new.aviso_texto := old.aviso_texto; new.aviso_correo := old.aviso_correo;
+  new.aviso_fecha := old.aviso_fecha; new.aviso_recordado := old.aviso_recordado;
   return new;
 end $$;
 drop trigger if exists ot_antes_update on public.ot;
 create trigger ot_antes_update before update on public.ot
 for each row execute function public.ot_antes_update();
+
+create schema if not exists privado;
+create or replace function privado.fecha_larga(d date) returns text
+language sql immutable as $$
+  select (array['domingo','lunes','martes','miércoles','jueves','viernes','sábado'])[extract(dow from d)::int + 1] || ' ' || extract(day from d)::int || ' de '
+    || (array['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'])[extract(month from d)::int]
+$$;
+create or replace function privado.aviso_ot_titulo(o public.ot) returns text
+language sql stable security definer set search_path = public as $$
+  select 'Mantención' || coalesce(': ' || (select nullif(trim(a.nombre), '') from public.activos a where a.id = o.activo_id), '')
+$$;
+
+-- Aviso a la comunidad: se ejecuta después de ot_antes_update (orden alfabético), con los datos ya validados.
+-- Se avisa la visita confirmada (fecha_agendada): al confirmarse, si cambia de fecha, y si se suspende.
+create or replace function privado.ot_aviso_residentes() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare tit text; cuerpo text; vigente boolean;
+begin
+  vigente := new.estado not in ('rechazada','aprobada','cierre_tecnico') and new.fecha_agendada is not null and new.fecha_agendada >= public.hoy();
+  if new.aviso_residentes and vigente and new.fecha_agendada is distinct from new.aviso_fecha then
+    tit := case when new.aviso_fecha is null then '🔧 ' else '🔧 Cambio de fecha · ' end || privado.aviso_ot_titulo(new) || ' · ' || privado.fecha_larga(new.fecha_agendada);
+    cuerpo := coalesce(nullif(trim(new.aviso_texto), ''), 'Se realizará una mantención en el edificio.') || E'\n\n'
+      || 'Fecha: ' || privado.fecha_larga(new.fecha_agendada) || coalesce(', desde las ' || nullif(trim(new.hora_agendada), ''), '') || '.'
+      || case when new.aviso_fecha is not null and new.aviso_fecha >= public.hoy() then E'\nReemplaza al aviso anterior, que la anunciaba para el ' || privado.fecha_larga(new.aviso_fecha) || '.' else '' end;
+    insert into public.comunicados (edificio_id, titulo, cuerpo, rol, por_correo) values (new.edificio_id, tit, cuerpo, 'admin', new.aviso_correo);
+    perform privado.push(new.edificio_id, privado.usuarios_de(new.edificio_id, '{residente,propietario,conserje,comite}'), tit, coalesce(', desde las ' || nullif(trim(new.hora_agendada), ''), 'Toca para ver el aviso'), '#comunicados');
+    new.aviso_fecha := new.fecha_agendada; new.aviso_recordado := null;
+  elsif new.aviso_fecha is not null and new.aviso_fecha >= public.hoy() and not vigente and new.estado <> 'aprobada' and new.estado <> 'cierre_tecnico' then
+    -- estaba avisada y quedó sin fecha confirmada (se reprogramó o la empresa la rechazó)
+    tit := '🔧 Postergada · ' || privado.aviso_ot_titulo(new);
+    insert into public.comunicados (edificio_id, titulo, cuerpo, rol, por_correo) values (new.edificio_id, tit,
+      'La mantención anunciada para el ' || privado.fecha_larga(new.aviso_fecha) || ' se postergó. Avisaremos la nueva fecha.', 'admin', new.aviso_correo);
+    perform privado.push(new.edificio_id, privado.usuarios_de(new.edificio_id, '{residente,propietario,conserje,comite}'), tit, 'Ya no es el ' || privado.fecha_larga(new.aviso_fecha), '#comunicados');
+    new.aviso_fecha := null; new.aviso_recordado := null;
+  end if;
+  return new;
+end $$;
+drop trigger if exists ot_aviso_residentes on public.ot;
+create trigger ot_aviso_residentes before insert or update on public.ot for each row execute function privado.ot_aviso_residentes();
+
+-- Recordatorio la tarde anterior (desde las 19 h), una sola vez por fecha
+create or replace function privado.recordar_mantenciones(p_ahora timestamptz default now()) returns int
+language plpgsql security definer set search_path = public as $$
+declare o public.ot; n int := 0; tit text;
+begin
+  if extract(hour from p_ahora at time zone 'America/Santiago') < 19 then return 0; end if;
+  for o in select * from public.ot where aviso_residentes and aviso_fecha = fecha_agendada and fecha_agendada = (p_ahora at time zone 'America/Santiago')::date + 1
+      and aviso_recordado is distinct from fecha_agendada and estado in ('aceptada','agendada') loop
+    tit := '🔧 Mañana · ' || privado.aviso_ot_titulo(o);
+    perform privado.push(o.edificio_id, privado.usuarios_de(o.edificio_id, '{residente,propietario,conserje,comite}'), tit,
+      coalesce('Desde las ' || nullif(trim(o.hora_agendada), '') || '. ', '') || left(coalesce(nullif(trim(o.aviso_texto), ''), 'Mantención en el edificio.'), 140), '#comunicados');
+    update public.ot set aviso_recordado = o.fecha_agendada where id = o.id;
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
 
 -- ---------------------------------------------------------------------
 -- Pagos y convenios
@@ -2148,7 +2331,7 @@ do $$
 declare t text;
 begin
   -- tablas con datos personales o de dinero (no los votos: el voto de un sondeo es secreto)
-  foreach t in array array['edificios','usuarios','contactos','unidades','gastos','pagos','convenios','cargos','caja_movimientos','fondos','fondo_movimientos',
+  foreach t in array array['mercado_avisos','tecnicos','edificios','usuarios','contactos','unidades','gastos','pagos','convenios','cargos','caja_movimientos','fondos','fondo_movimientos',
                            'lecturas','multas_catalogo','indicadores','consentimientos','solicitudes_datos','estacionamientos','polizas','siniestros','unidad_documentos','condiciones_especiales','suspensiones','registro_personas','registro_confirmaciones','asambleas','asamblea_poderes','certificados','banco_movimientos','presupuestos','emergencia_responsables','proveedores','contratos','turnos','unidad_vehiculos','unidad_mascotas','unidad_espacios','usuario_unidades','proveedor_ingresos','plantillas','facturas','unidad_propietarios'] loop
     execute format('drop trigger if exists %I on public.%I', t || '_auditoria', t);
     execute format('create trigger %I after insert or update or delete on public.%I for each row execute function privado.auditar()', t || '_auditoria', t);
@@ -3907,6 +4090,7 @@ begin
   begin perform privado.avisar_cobros(); exception when others then raise warning 'avisar_cobros: %', sqlerrm; end;
   begin perform privado.avisos_contratos(); exception when others then raise warning 'avisos_contratos: %', sqlerrm; end;
   begin perform privado.recordatorios_cobro(); exception when others then raise warning 'recordatorios_cobro: %', sqlerrm; end;
+  begin perform privado.depurar_comunidad(); exception when others then raise warning 'depurar_comunidad: %', sqlerrm; end;
   perform privado.depurar();
 end $$;
 
@@ -4168,6 +4352,35 @@ begin
   return null;
 end $$;
 
+-- La visita confirmada de una orden se programa en Ingresos (si el edificio usa ese módulo), y se mantiene al día
+-- si cambia de fecha o se cancela. Solo se tocan las que siguen "programado" (nunca un ingreso ya registrado).
+create or replace function privado.tg_ot_porteria() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare ed public.edificios; emp text; dest text; v_nota text; vigente boolean; prog uuid;
+begin
+  select * into ed from public.edificios where id = new.edificio_id;
+  if coalesce(ed.modulos ->> 'ingresos', 'on') = 'off' then return null; end if;
+  vigente := new.estado in ('agendada','aceptada','en_terreno') and new.fecha_agendada is not null and new.fecha_agendada >= public.hoy();
+  select id into prog from public.proveedor_ingresos where ot_id = new.id and estado = 'programado' limit 1;
+  if not vigente then
+    if prog is not null and new.estado <> 'en_terreno' then delete from public.proveedor_ingresos where id = prog; end if;
+    return null;
+  end if;
+  select nombre into emp from public.empresas where id = new.empresa_id;
+  select nullif(concat_ws(' · ', nullif(trim(a.nombre), ''), nullif(trim(a.ubicacion), '')), '') into dest from public.activos a where a.id = new.activo_id;
+  v_nota := coalesce('Visita a las ' || nullif(trim(new.hora_agendada), ''), '') ;
+  if prog is not null then
+    update public.proveedor_ingresos set programado = new.fecha_agendada, empresa = coalesce(nullif(trim(emp), ''), empresa), motivo = 'OT: ' || new.titulo,
+      destino = coalesce(dest, destino), nota = v_nota where id = prog;
+  elsif not exists (select 1 from public.proveedor_ingresos where ot_id = new.id and coalesce(ingreso_at, programado::timestamptz)::date >= new.fecha_agendada) then
+    insert into public.proveedor_ingresos (edificio_id, empresa, motivo, destino, programado, estado, nota, ot_id)
+    values (new.edificio_id, coalesce(nullif(trim(emp), ''), 'Empresa de mantención'), 'OT: ' || new.titulo, coalesce(dest, ''), new.fecha_agendada, 'programado', v_nota, new.id);
+  end if;
+  return null;
+end $$;
+drop trigger if exists ot_porteria on public.ot;
+create trigger ot_porteria after insert or update of estado, fecha_agendada, hora_agendada, empresa_id, titulo on public.ot for each row execute function privado.tg_ot_porteria();
+
 create or replace function privado.tg_push_ot() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
@@ -4186,6 +4399,17 @@ begin
     elsif new.estado = 'aprobada' and new.empresa_id is not null then
       perform privado.push(new.edificio_id, privado.usuarios_de(new.edificio_id, '{mantencion}', null, new.empresa_id),
         '✅ Orden de trabajo aprobada', new.titulo, '#mantencion--' || new.id);
+    end if;
+  end if;
+  -- calendario: la administración programa (o reprograma) la orden, o la empresa agenda la visita
+  if tg_op = 'UPDATE' and new.empresa_id is not distinct from old.empresa_id and new.estado not in ('aprobada','rechazada') then
+    if new.fecha_programada is distinct from old.fecha_programada and new.fecha_programada is not null and new.empresa_id is not null then
+      perform privado.push(new.edificio_id, privado.usuarios_de(new.edificio_id, '{mantencion}', null, new.empresa_id),
+        '📅 Mantención programada para el ' || to_char(new.fecha_programada, 'DD-MM-YYYY'), new.titulo || ' · confirma la visita', '#mantencion--' || new.id);
+    end if;
+    if new.fecha_agendada is distinct from old.fecha_agendada and new.fecha_agendada is not null and not public.es_admin() then
+      perform privado.push(new.edificio_id, privado.usuarios_de(new.edificio_id, '{admin}'),
+        '📅 Visita agendada para el ' || to_char(new.fecha_agendada, 'DD-MM-YYYY'), concat_ws(' · ', new.titulo, nullif(new.hora_agendada, '')), '#mantencion--' || new.id);
     end if;
   end if;
   return null;
@@ -4263,6 +4487,7 @@ end $$;
 do $$ begin
   create extension if not exists pg_cron;
   perform cron.schedule('mi-edificio-estacionamientos', '*/5 * * * *', 'select privado.revisar_estacionamientos()');
+  perform cron.schedule('mi-edificio-mantenciones', '7 * * * *', 'select privado.recordar_mantenciones()');
 exception when others then
   raise notice 'pg_cron no disponible: los avisos de estacionamiento solo se revisan mientras conserjería tiene la app abierta';
 end $$;
@@ -4530,6 +4755,13 @@ alter table public.proveedor_ingresos enable row level security;
 alter table public.plantillas       enable row level security;
 alter table public.facturas         enable row level security;
 alter table public.unidad_propietarios enable row level security;
+alter table public.chat_mensajes    enable row level security;
+alter table public.chat_retirados   enable row level security;
+alter table public.chat_llaves      enable row level security;
+alter table public.chat_claves      enable row level security;
+alter table public.mercado_avisos   enable row level security;
+alter table public.tecnicos         enable row level security;
+alter table public.tecnico_opiniones enable row level security;
 
 -- helper para (re)crear políticas sin errores. Salvo que se indique lo contrario, toda
 -- política queda además limitada a las filas del edificio del usuario.
@@ -4800,6 +5032,351 @@ select public._pol('suspension_eventos','se_sel','select','exists (select 1 from
 select public._pol('archivos_por_borrar','apb_sel','select','public.es_admin()');
 select public._pol('archivos_por_borrar','apb_del','delete','public.es_admin()');
 
+-- ---------------------------------------------------------------------
+-- Comunidad: chat, avisos entre vecinos y técnicos recomendados
+-- ---------------------------------------------------------------------
+-- Participan del chat residentes, propietarios y comité; la administración y la conserjería, solo si el comité lo decide
+create or replace function public.en_chat() returns boolean
+language sql stable security definer set search_path = public as $$
+  select case public.mi_rol()
+    when 'residente' then true when 'propietario' then true when 'comite' then true
+    when 'admin' then coalesce((select (comunidad ->> 'admin_en_chat')::boolean from public.edificios where id = public.mi_edificio()), false)
+    when 'conserje' then coalesce((select (comunidad ->> 'conserjeria_en_chat')::boolean from public.edificios where id = public.mi_edificio()), false)
+    else false end
+$$;
+create or replace function privado.yo() returns public.usuarios
+language sql stable security definer set search_path = public as $$ select * from public.usuarios where id = auth.uid() $$;
+
+create or replace function privado.en_chat_de(p_uid uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select u.estado = 'activo' and case u.rol
+      when 'residente' then true when 'propietario' then true when 'comite' then true
+      when 'admin' then coalesce((e.comunidad ->> 'admin_en_chat')::boolean, false)
+      when 'conserje' then coalesce((e.comunidad ->> 'conserjeria_en_chat')::boolean, false)
+      else false end
+    from public.usuarios u join public.edificios e on e.id = u.edificio_id where u.id = p_uid), false)
+$$;
+create or replace function privado.chat_version(p_e uuid) returns int
+language sql stable security definer set search_path = public as $$
+  select coalesce(max(version), 0) from public.chat_claves where edificio_id = p_e
+$$;
+-- Hay que renovar la llave si alguien que tiene la vigente ya no participa (salió, se le quitó el acceso)
+create or replace function privado.chat_renovar(p_e uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.chat_claves k where k.edificio_id = p_e and k.version = privado.chat_version(p_e) and not privado.en_chat_de(k.uid))
+$$;
+
+-- La huella (para comparar en persona) la calcula la base: no la elige el navegador
+create or replace function privado.chat_llaves_antes() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare u public.usuarios;
+begin
+  new.huella := upper(substr(encode(sha256(decode(new.publica, 'base64')), 'hex'), 1, 24));
+  new.ts := now();
+  if tg_op = 'UPDATE' then
+    new.uid := old.uid; new.edificio_id := old.edificio_id;
+    if new.publica is distinct from old.publica then
+      -- llave nueva: las llaves del chat cifradas para la anterior ya no sirven, y todos lo ven
+      delete from public.chat_claves where uid = old.uid;
+      select * into u from public.usuarios where id = old.uid;
+      perform set_config('mi_edificio.interno', '1', true);
+      insert into public.chat_mensajes (edificio_id, autor, rol, sistema, texto) values (old.edificio_id, 'Chat', u.rol, true,
+        '🔑 La llave de seguridad de ' || coalesce(u.nombre, 'una cuenta') || coalesce(' (' || case when u.rol in ('residente','propietario') then u.depto end || ')', '')
+        || ' cambió (entró con una contraseña nueva o desde un equipo sin su llave). Los mensajes anteriores ya no los puede leer.');
+      perform set_config('mi_edificio.interno', '', true);
+    end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists chat_llaves_antes on public.chat_llaves;
+create trigger chat_llaves_antes before insert or update on public.chat_llaves for each row execute function privado.chat_llaves_antes();
+
+-- Estado del cifrado para los participantes: versión vigente, si hay que renovarla, y quién tiene la llave
+create or replace function public.chat_estado() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare e uuid := public.mi_edificio(); v int;
+begin
+  if not public.en_chat() then raise exception 'No participas del chat de la comunidad'; end if;
+  v := privado.chat_version(e);
+  return jsonb_build_object('version', v, 'renovar', privado.chat_renovar(e),
+    'miembros', coalesce((select jsonb_agg(jsonb_build_object('uid', u.id, 'nombre', u.nombre,
+        'depto', case when u.rol in ('residente','propietario') then u.depto end, 'rol', u.rol, 'publica', l.publica, 'huella', l.huella,
+        'tiene', exists (select 1 from public.chat_claves k where k.edificio_id = e and k.version = v and k.uid = u.id and k.para_huella = l.huella),
+        'requiere_comite', u.rol in ('admin','conserje')) order by u.nombre)
+      from public.usuarios u left join public.chat_llaves l on l.uid = u.id
+      where u.edificio_id = e and privado.en_chat_de(u.id)), '[]'::jsonb));
+end $$;
+
+-- Guarda llaves del chat cifradas para otros participantes. La administración y la conserjería solo la reciben de
+-- alguien del comité (el comité las invitó); y solo para la llave pública que cada uno tiene publicada.
+create or replace function privado.chat_insertar_claves(p_e uuid, p_version int, p_claves jsonb, p_anunciar boolean) returns int
+language plpgsql security definer set search_path = public as $$
+declare x jsonb; u public.usuarios; l public.chat_llaves; n int := 0; rc int; nuevo boolean;
+  yo public.usuarios := privado.yo(); mia text := (select publica from public.chat_llaves where uid = auth.uid());
+begin
+  if mia is null then raise exception 'Primero crea tu llave del chat'; end if;
+  for x in select * from jsonb_array_elements(coalesce(p_claves, '[]'::jsonb)) loop
+    select * into u from public.usuarios where id = (x ->> 'uid')::uuid and edificio_id = p_e;
+    if not found or not privado.en_chat_de(u.id) then continue; end if;
+    if u.rol in ('admin','conserje') and yo.rol <> 'comite' and u.id <> yo.id then continue; end if;
+    select * into l from public.chat_llaves where uid = u.id;
+    if not found or l.huella is distinct from x ->> 'para_huella' then continue; end if;
+    if coalesce(x ->> 'clave', '') = '' or coalesce(x ->> 'iv', '') = '' or length(x ->> 'clave') > 200 or length(x ->> 'iv') > 40 then continue; end if;
+    nuevo := not exists (select 1 from public.chat_claves where uid = u.id);
+    insert into public.chat_claves (edificio_id, version, uid, clave, iv, de_uid, de_publica, para_huella)
+    values (p_e, p_version, u.id, x ->> 'clave', x ->> 'iv', yo.id, mia, l.huella) on conflict (edificio_id, version, uid) do nothing;
+    get diagnostics rc = row_count; n := n + rc;
+    if rc > 0 and nuevo and p_anunciar then
+      perform set_config('mi_edificio.interno', '1', true);
+      insert into public.chat_mensajes (edificio_id, autor, rol, sistema, texto) values (p_e, 'Chat', u.rol, true,
+        '🔐 ' || u.nombre || coalesce(' (' || case when u.rol in ('residente','propietario') then u.depto end || ')', '')
+        || case u.rol when 'admin' then ', de la administración,' when 'conserje' then ', de la conserjería,' when 'comite' then ', del comité,' else '' end || ' entró al chat.');
+      perform set_config('mi_edificio.interno', '', true);
+    end if;
+  end loop;
+  return n;
+end $$;
+
+-- Entregar la llave vigente a quienes les falta (lo hace el navegador de un participante que ya la tiene)
+create or replace function public.chat_entregar(p_version int, p_claves jsonb) returns int
+language plpgsql security definer set search_path = public as $$
+declare e uuid := public.mi_edificio();
+begin
+  if not public.en_chat() then raise exception 'No participas del chat de la comunidad'; end if;
+  if p_version <> privado.chat_version(e) then raise exception 'La llave del chat ya se renovó'; end if;
+  if not exists (select 1 from public.chat_claves k join public.chat_llaves l on l.uid = k.uid and l.huella = k.para_huella
+                 where k.edificio_id = e and k.version = p_version and k.uid = auth.uid()) then
+    raise exception 'No tienes la llave vigente del chat';
+  end if;
+  return privado.chat_insertar_claves(e, p_version, p_claves, true);
+end $$;
+
+-- Nueva versión de la llave: la primera, o cuando alguien que la tenía dejó de participar. Solo quien tiene la
+-- vigente puede renovarla (así nadie se salta la aprobación del comité creando una llave propia).
+create or replace function public.chat_nueva_version(p_version int, p_claves jsonb) returns int
+language plpgsql security definer set search_path = public as $$
+declare e uuid := public.mi_edificio(); v int; n int;
+begin
+  if not public.en_chat() then raise exception 'No participas del chat de la comunidad'; end if;
+  perform 1 from public.edificios where id = e for update;
+  v := privado.chat_version(e);
+  if p_version <> v + 1 then raise exception 'La llave del chat ya se renovó'; end if;
+  if v = 0 then
+    if public.mi_rol() in ('admin','conserje') then raise exception 'El primer participante debe ser un vecino o el comité'; end if;
+  else
+    if not privado.chat_renovar(e) then raise exception 'La llave del chat ya se renovó'; end if;
+    if not exists (select 1 from public.chat_claves k join public.chat_llaves l on l.uid = k.uid and l.huella = k.para_huella
+                   where k.edificio_id = e and k.version = v and k.uid = auth.uid()) then
+      raise exception 'No tienes la llave vigente del chat';
+    end if;
+  end if;
+  n := privado.chat_insertar_claves(e, p_version, p_claves, false);
+  if not exists (select 1 from public.chat_claves where edificio_id = e and version = p_version and uid = auth.uid()) then
+    raise exception 'La llave nueva debe incluirte';
+  end if;
+  perform set_config('mi_edificio.interno', '1', true);
+  insert into public.chat_mensajes (edificio_id, autor, rol, sistema, texto) values (e, 'Chat', 'comite', true,
+    case when p_version = 1 then '🔐 El chat está cifrado de extremo a extremo: solo sus participantes pueden leerlo; ni el servidor ni los respaldos.'
+         else '🔐 Se renovó la llave del chat porque cambiaron los participantes: quienes salieron no pueden leer lo que se escriba ahora.' end);
+  perform set_config('mi_edificio.interno', '', true);
+  return n;
+end $$;
+
+create or replace function privado.chat_antes() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare u public.usuarios; motivo text; v int;
+begin
+  if tg_op = 'INSERT' then
+    new.ts := now(); new.oculto := false; new.oculto_por := null; new.oculto_motivo := ''; new.oculto_at := null;
+    if auth.uid() is null or coalesce(current_setting('mi_edificio.interno', true), '') = '1' then return new; end if;
+    if not public.en_chat() then raise exception 'No participas del chat de la comunidad'; end if;
+    u := privado.yo();
+    new.uid := u.id; new.autor := u.nombre; new.rol := u.rol; new.sistema := false;
+    new.depto := case when u.rol in ('residente','propietario') then u.depto end;
+    -- solo mensajes cifrados, con la llave vigente y sin participantes que ya salieron
+    v := privado.chat_version(new.edificio_id);
+    if v = 0 or new.version is distinct from v or privado.chat_renovar(new.edificio_id) then
+      raise exception 'El chat necesita una llave nueva: vuelve a intentarlo';
+    end if;
+    if not exists (select 1 from public.chat_claves k join public.chat_llaves l on l.uid = k.uid and l.huella = k.para_huella
+                   where k.edificio_id = new.edificio_id and k.version = v and k.uid = u.id) then
+      raise exception 'Aún no tienes la llave del chat';
+    end if;
+    if coalesce(new.ct, '') = '' or coalesce(new.iv, '') = '' or length(new.ct) > 12000 then raise exception 'Mensaje no válido'; end if;
+    new.texto := ''; new.foto := coalesce(new.foto, '');
+    if new.foto <> '' and new.foto not like new.edificio_id || '/chat/%' then raise exception 'Foto no válida'; end if;
+    if new.responde_a is not null and not exists (select 1 from public.chat_mensajes where id = new.responde_a and edificio_id = new.edificio_id) then new.responde_a := null; end if;
+    if (select count(*) from public.chat_mensajes where uid = u.id and ts > now() - interval '1 minute') >= 20 then
+      raise exception 'Estás enviando demasiados mensajes: espera un momento';
+    end if;
+    return new;
+  end if;
+  -- Un mensaje no se edita: solo se retira (queda "Mensaje retirado" y el texto pasa a chat_retirados)
+  if auth.uid() is null or coalesce(current_setting('mi_edificio.interno', true), '') = '1' then return new; end if;
+  if old.oculto then raise exception 'El mensaje ya fue retirado'; end if;
+  if not new.oculto then raise exception 'Los mensajes no se editan: puedes retirarlo y escribir otro'; end if;
+  if old.uid is distinct from auth.uid() and public.mi_rol() is distinct from 'comite' then raise exception 'Solo su autor o el comité pueden retirar un mensaje'; end if;
+  motivo := nullif(trim(coalesce(new.oculto_motivo, '')), '');
+  insert into public.chat_retirados (mensaje_id, edificio_id, texto, foto, version, iv, ct) values (old.id, old.edificio_id, old.texto, old.foto, old.version, old.iv, old.ct) on conflict do nothing;
+  new := old;
+  new.oculto := true; new.oculto_por := auth.uid(); new.oculto_at := now(); new.texto := ''; new.foto := ''; new.iv := null; new.ct := null;
+  new.oculto_motivo := case when old.uid = auth.uid() then 'Retirado por su autor' else 'Retirado por el comité' || coalesce(': ' || left(motivo, 200), '') end;
+  return new;
+end $$;
+drop trigger if exists chat_antes on public.chat_mensajes;
+create trigger chat_antes before insert or update on public.chat_mensajes for each row execute function privado.chat_antes();
+
+-- El comité decide si la administración y la conserjería participan; el cambio se anuncia en el chat
+create or replace function public.configurar_chat(p_admin boolean, p_conserjeria boolean) returns void
+language plpgsql security definer set search_path = public as $$
+declare e uuid := public.mi_edificio(); antes jsonb; quien text := (privado.yo()).nombre;
+begin
+  if public.mi_rol() is distinct from 'comite' then raise exception 'Solo el comité decide quién participa del chat'; end if;
+  select comunidad into antes from public.edificios where id = e;
+  perform set_config('mi_edificio.interno', '1', true);
+  update public.edificios set comunidad = coalesce(comunidad, '{}'::jsonb) || jsonb_build_object('admin_en_chat', coalesce(p_admin, false), 'conserjeria_en_chat', coalesce(p_conserjeria, false)) where id = e;
+  if coalesce((antes ->> 'admin_en_chat')::boolean, false) is distinct from coalesce(p_admin, false) then
+    insert into public.chat_mensajes (edificio_id, autor, rol, sistema, texto) values (e, 'Comité', 'comite', true,
+      quien || ', del comité, ' || case when p_admin then 'invitó a la administración al chat.' else 'sacó a la administración del chat.' end);
+  end if;
+  if coalesce((antes ->> 'conserjeria_en_chat')::boolean, false) is distinct from coalesce(p_conserjeria, false) then
+    insert into public.chat_mensajes (edificio_id, autor, rol, sistema, texto) values (e, 'Comité', 'comite', true,
+      quien || ', del comité, ' || case when p_conserjeria then 'invitó a la conserjería al chat.' else 'sacó a la conserjería del chat.' end);
+  end if;
+  perform set_config('mi_edificio.interno', '', true);
+end $$;
+-- Nadie más cambia quién participa (tampoco la administración editando el edificio)
+create or replace function privado.edificio_comunidad() returns trigger
+language plpgsql as $$
+begin
+  if new.comunidad is distinct from old.comunidad and auth.uid() is not null and coalesce(current_setting('mi_edificio.interno', true), '') <> '1' then
+    raise exception 'Quién participa del chat de la comunidad lo decide el comité';
+  end if;
+  return new;
+end $$;
+grant execute on function privado.edificio_comunidad() to authenticated;
+drop trigger if exists edificio_comunidad on public.edificios;
+create trigger edificio_comunidad before update on public.edificios for each row execute function privado.edificio_comunidad();
+
+-- Avisos entre vecinos: el autor edita el suyo; el comité y la administración solo pueden ocultarlo (con motivo)
+create or replace function privado.mercado_antes() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare u public.usuarios; hoy date := public.hoy(); moderador boolean;
+begin
+  if auth.uid() is null then return new; end if;
+  u := privado.yo();
+  if tg_op = 'INSERT' then
+    if u.rol not in ('residente','propietario','comite') then raise exception 'Solo los vecinos publican avisos'; end if;
+    new.uid := u.id; new.autor := u.nombre; new.depto := case when u.rol in ('residente','propietario') then u.depto end;
+    new.ts := now(); new.estado := 'activo'; new.oculto := false; new.oculto_motivo := '';
+  else
+    moderador := u.rol in ('comite','admin') and old.uid is distinct from u.id;
+    if moderador then
+      if new.oculto is not distinct from old.oculto then raise exception 'Solo su autor modifica el aviso'; end if;
+      new.tipo := old.tipo; new.titulo := old.titulo; new.descripcion := old.descripcion; new.precio := old.precio;
+      new.contacto := old.contacto; new.fotos := old.fotos; new.estado := old.estado; new.vence := old.vence;
+    else
+      new.oculto := old.oculto; new.oculto_motivo := old.oculto_motivo;
+    end if;
+    new.uid := old.uid; new.autor := old.autor; new.depto := old.depto; new.ts := old.ts;
+  end if;
+  if new.vence < hoy and (tg_op = 'INSERT' or new.vence is distinct from old.vence) then new.vence := hoy + 30; end if;
+  if new.vence > hoy + 60 then new.vence := hoy + 60; end if;
+  if new.tipo in ('regalo','busco','prestamo') then new.precio := null; end if;
+  if exists (select 1 from unnest(new.fotos) f where f not like new.edificio_id || '/mercado/%') then raise exception 'Foto no válida'; end if;
+  return new;
+end $$;
+drop trigger if exists mercado_antes on public.mercado_avisos;
+create trigger mercado_antes before insert or update on public.mercado_avisos for each row execute function privado.mercado_antes();
+
+create or replace function privado.tecnicos_antes() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare u public.usuarios; moderador boolean;
+begin
+  if auth.uid() is null then return new; end if;
+  u := privado.yo();
+  if tg_op = 'INSERT' then
+    new.uid := u.id; new.autor := u.nombre; new.depto := case when u.rol in ('residente','propietario') then u.depto end;
+    new.ts := now(); new.oculto := false; new.oculto_motivo := '';
+  else
+    moderador := u.rol in ('comite','admin') and old.uid is distinct from u.id;
+    if moderador then
+      if new.oculto is not distinct from old.oculto then raise exception 'Solo quien lo recomendó modifica sus datos'; end if;
+      new.nombre := old.nombre; new.oficio := old.oficio; new.telefono := old.telefono; new.sec := old.sec; new.nota := old.nota;
+    else
+      new.oculto := old.oculto; new.oculto_motivo := old.oculto_motivo;
+    end if;
+    new.uid := old.uid; new.autor := old.autor; new.depto := old.depto; new.ts := old.ts;
+  end if;
+  new.nombre := trim(new.nombre); new.telefono := trim(new.telefono);
+  if new.oficio not in ('gasfiter','electricista','gas','cerrajero','pintor','maestro','carpintero','electrodomesticos','computacion','jardinero','aseo','mudanzas','vidriero','otro') then
+    raise exception 'Oficio no válido';
+  end if;
+  return new;
+end $$;
+drop trigger if exists tecnicos_antes on public.tecnicos;
+create trigger tecnicos_antes before insert or update on public.tecnicos for each row execute function privado.tecnicos_antes();
+
+create or replace function privado.opiniones_antes() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare u public.usuarios;
+begin
+  if auth.uid() is null then return new; end if;
+  u := privado.yo();
+  if tg_op = 'INSERT' then
+    new.uid := u.id; new.autor := u.nombre; new.depto := case when u.rol in ('residente','propietario') then u.depto end; new.oculto := false;
+  elsif old.uid is distinct from u.id then
+    if u.rol not in ('comite','admin') or new.oculto is not distinct from old.oculto then raise exception 'Solo su autor modifica la opinión'; end if;
+    new.nota := old.nota; new.comentario := old.comentario;
+  else
+    new.oculto := old.oculto;
+  end if;
+  if tg_op = 'UPDATE' then new.uid := old.uid; new.autor := old.autor; new.depto := old.depto; new.tecnico_id := old.tecnico_id; end if;
+  new.ts := now(); new.comentario := trim(new.comentario);
+  return new;
+end $$;
+drop trigger if exists opiniones_antes on public.tecnico_opiniones;
+create trigger opiniones_antes before insert or update on public.tecnico_opiniones for each row execute function privado.opiniones_antes();
+
+-- Plazos: el chat se borra a los 12 meses (o lo que fije la administración en Conservación); los avisos cerrados o
+-- vencidos, a los 6 meses, con sus fotos
+create or replace function privado.depurar_comunidad() returns void
+language plpgsql security definer set search_path = public as $$
+declare e record; m int; ps text[];
+begin
+  for e in select id, retencion from public.edificios loop
+    m := coalesce(nullif(privado.meses(e.retencion, 'chat'), 0), 12);
+    select array_agg(f) into ps from (select foto f from public.chat_mensajes where edificio_id = e.id and ts < now() - make_interval(months => m) and foto <> ''
+      union all select x.foto from public.chat_retirados x join public.chat_mensajes c on c.id = x.mensaje_id where c.edificio_id = e.id and c.ts < now() - make_interval(months => m) and x.foto <> '') z;
+    if ps is not null then perform privado.encolar_archivos(e.id, array(select p from unnest(ps) p where p like e.id || '/chat/%')); end if;
+    delete from public.chat_mensajes where edificio_id = e.id and ts < now() - make_interval(months => m);
+    delete from public.chat_claves k where k.edificio_id = e.id and k.version < privado.chat_version(e.id)
+      and not exists (select 1 from public.chat_mensajes c where c.edificio_id = e.id and c.version = k.version);
+    select array_agg(f) into ps from public.mercado_avisos a, unnest(a.fotos) f
+      where a.edificio_id = e.id and (a.estado = 'cerrado' or a.vence < public.hoy()) and greatest(a.ts::date, a.vence) < public.hoy() - 180;
+    if ps is not null then perform privado.encolar_archivos(e.id, array(select p from unnest(ps) p where p like e.id || '/mercado/%')); end if;
+    delete from public.mercado_avisos where edificio_id = e.id and (estado = 'cerrado' or vence < public.hoy()) and greatest(ts::date, vence) < public.hoy() - 180;
+  end loop;
+end $$;
+
+select public._pol('chat_mensajes','chat_sel','select','public.en_chat()');
+select public._pol('chat_mensajes','chat_ins','insert','public.en_chat()');
+select public._pol('chat_mensajes','chat_upd','update','public.en_chat()');
+select public._pol('chat_retirados','chr_sel','select','public.mi_rol() = ''comite''');
+select public._pol('chat_llaves','chl_sel','select','uid = auth.uid()');
+select public._pol('chat_llaves','chl_ins','insert','uid = auth.uid()');
+select public._pol('chat_llaves','chl_upd','update','uid = auth.uid()');
+select public._pol('chat_claves','chk_sel','select','uid = auth.uid() and public.en_chat()');
+select public._pol('mercado_avisos','mer_sel','select','public.mi_rol() in (''residente'',''propietario'',''comite'',''admin'',''conserje'') and (not oculto or uid = auth.uid() or public.mi_rol() in (''comite'',''admin''))');
+select public._pol('mercado_avisos','mer_ins','insert','public.mi_rol() in (''residente'',''propietario'',''comite'')');
+select public._pol('mercado_avisos','mer_upd','update','uid = auth.uid() or public.mi_rol() in (''comite'',''admin'')');
+select public._pol('tecnicos','tec_sel','select','public.mi_rol() in (''residente'',''propietario'',''comite'',''admin'',''conserje'') and (not oculto or uid = auth.uid() or public.mi_rol() in (''comite'',''admin''))');
+select public._pol('tecnicos','tec_ins','insert','public.mi_rol() in (''residente'',''propietario'',''comite'',''admin'',''conserje'')');
+select public._pol('tecnicos','tec_upd','update','uid = auth.uid() or public.mi_rol() in (''comite'',''admin'')');
+select public._pol('tecnico_opiniones','top_sel','select','public.mi_rol() in (''residente'',''propietario'',''comite'',''admin'',''conserje'') and (not oculto or uid = auth.uid() or public.mi_rol() in (''comite'',''admin''))');
+select public._pol('tecnico_opiniones','top_ins','insert','public.mi_rol() in (''residente'',''propietario'',''comite'',''admin'',''conserje'') and exists (select 1 from public.tecnicos t where t.id = tecnico_id and t.edificio_id = tecnico_opiniones.edificio_id and not t.oculto)');
+select public._pol('tecnico_opiniones','top_upd','update','uid = auth.uid() or public.mi_rol() in (''comite'',''admin'')');
+
 drop function public._pol(text, text, text, text, text, boolean);
 
 -- ---------------------------------------------------------------------
@@ -4839,6 +5416,11 @@ begin
       or (r = 'mantencion' and exists (select 1 from public.ot o where o.edificio_id = e and o.empresa_id = public.mi_empresa() and p_name = any(o.fotos_antes)));
   end if;
   if c = 'emergencia' then return r <> 'mantencion'; end if;
+  if c = 'chat' then
+    return (public.en_chat() and exists (select 1 from public.chat_mensajes m where m.edificio_id = e and m.foto = p_name))
+      or (r = 'comite' and exists (select 1 from public.chat_retirados x where x.edificio_id = e and x.foto = p_name));
+  end if;
+  if c = 'mercado' then return r <> 'mantencion'; end if;
   if c = 'novedades' then return r in ('conserje','comite','admin'); end if;
   if c = 'mascotas' then return r in ('conserje','comite','admin') or exists (select 1 from public.unidad_mascotas x where x.edificio_id = e and x.foto = p_name and r in ('residente','propietario') and x.depto = public.mi_depto()); end if;
   if c = 'proveedores' then return r in ('comite','admin'); end if;
@@ -4874,7 +5456,7 @@ create policy "fotos_delete" on storage.objects for delete to authenticated usin
 do $$
 declare t text;
 begin
-  foreach t in array array['edificios','empresas','usuarios','unidades','gastos','gasto_unidades','reservas','incidencias','conversaciones','mensajes','comunicados','documentos','encomiendas','visitas','activos','registros','ot','encuestas','votos','estacionamientos','estacionamiento_usos','pagos','convenios','convenio_cuotas','caja_movimientos','lecturas','fondos','fondo_movimientos','cargos','indicadores','multas_catalogo','infracciones','infraccion_eventos','infraccion_votos','contactos','auditoria','consentimientos','solicitudes_datos','polizas','siniestros','unidad_documentos','condiciones_especiales','suspensiones','suspension_votos','suspension_eventos','registro_personas','registro_confirmaciones','asambleas','asamblea_poderes','asamblea_asistencia','asamblea_mociones','asamblea_votos','correos','certificados','banco_movimientos','banco_pagadores','presupuestos','emergencia_responsables','emergencia_simulacros','proveedores','contratos','turnos','novedades','unidad_vehiculos','unidad_mascotas','unidad_espacios','comunicado_lecturas','usuario_unidades','proveedor_ingresos','plantillas','facturas','unidad_propietarios']
+  foreach t in array array['edificios','empresas','usuarios','unidades','gastos','gasto_unidades','reservas','incidencias','conversaciones','mensajes','comunicados','documentos','encomiendas','visitas','activos','registros','ot','encuestas','votos','estacionamientos','estacionamiento_usos','pagos','convenios','convenio_cuotas','caja_movimientos','lecturas','fondos','fondo_movimientos','cargos','indicadores','multas_catalogo','infracciones','infraccion_eventos','infraccion_votos','contactos','auditoria','consentimientos','solicitudes_datos','polizas','siniestros','unidad_documentos','condiciones_especiales','suspensiones','suspension_votos','suspension_eventos','registro_personas','registro_confirmaciones','asambleas','asamblea_poderes','asamblea_asistencia','asamblea_mociones','asamblea_votos','correos','certificados','banco_movimientos','banco_pagadores','presupuestos','emergencia_responsables','emergencia_simulacros','proveedores','contratos','turnos','novedades','unidad_vehiculos','unidad_mascotas','unidad_espacios','comunicado_lecturas','usuario_unidades','proveedor_ingresos','plantillas','facturas','unidad_propietarios','chat_mensajes','chat_retirados','mercado_avisos','tecnicos','tecnico_opiniones','chat_llaves','chat_claves']
   loop
     begin
       execute format('alter publication supabase_realtime add table public.%I', t);
