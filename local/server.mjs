@@ -628,7 +628,10 @@ function carpetasDeNube() {
   ['OneDrive', 'Dropbox', 'Google Drive', 'GoogleDrive', 'iCloudDrive', 'Nextcloud', path.join('Library', 'Mobile Documents', 'com~apple~CloudDocs')].forEach(n => c.add(path.join(h, n)));
   try { fs.readdirSync(path.join(h, 'Library', 'CloudStorage')).forEach(n => c.add(path.join(h, 'Library', 'CloudStorage', n))); } catch {}
   if (process.platform === 'win32') for (const l of 'DEFGHIJKLMNOPQRSTUVWXYZ') ['My Drive', 'Mi unidad'].forEach(n => c.add(`${l}:\\${n}`));
-  return [...c].filter(d => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }).map(d => path.join(d, 'Respaldo Mi Edificio'));
+  // modo servicio: las subcarpetas de nube de quien instaló, que el instalador habilitó para el servicio
+  let nube = []; try { nube = JSON.parse(process.env.MI_EDIFICIO_NUBE || '[]'); } catch {}
+  const ya = nube.filter(d => typeof d === 'string' && path.isAbsolute(d) && (() => { try { return fs.statSync(d).isDirectory(); } catch { return false; } })());
+  return [...ya, ...[...c].filter(d => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }).map(d => path.join(d, 'Respaldo Mi Edificio')).filter(d => !ya.includes(d))];
 }
 // Hora (del reloj de este computador) en que corren el respaldo y las tareas diarias. Por defecto, 03:00.
 const horaDiaria = () => Number.isInteger(CFG.respaldo?.hora) ? CFG.respaldo.hora : 3;
@@ -676,6 +679,8 @@ async function respaldarNube() {
 // comprueba su suma y se ejecuta en silencio; él detiene el servidor, reemplaza el programa y lo
 // vuelve a iniciar. Al arrancar, la versión nueva aplica la actualización segura de más arriba.
 const INSTALADO_WIN = process.platform === 'win32' && fs.existsSync(path.join(RAIZ, 'instalado.txt'));
+// Modo servicio (Windows): corre con la cuenta "Servicio local", que no puede instalar programas en la carpeta de la persona
+const SERVICIO = process.env.MI_EDIFICIO_SERVICIO === '1';
 const URL_ULTIMA = process.env.MI_EDIFICIO_ACTUALIZACIONES_URL || `https://api.github.com/repos/${REPO}/releases/latest`;
 // las descargas solo se aceptan desde las publicaciones del repositorio (o del servidor de pruebas)
 const ORIGEN_DESCARGAS = process.env.MI_EDIFICIO_ACTUALIZACIONES_URL ? new URL(URL_ULTIMA).origin + '/' : `https://github.com/${REPO}/releases/download/`;
@@ -712,11 +717,12 @@ async function estadoSistema() {
   const u = novedad.ultima, hayNueva = !!u?.version && cmpVersion(u.version, VERSION_APP) > 0;
   const h = await db.query(`select historial from sistema.instalacion where id = 1`);
   return { version: VERSION_APP, hayNueva, ultima: u ? { version: u.version, pagina: u.pagina, notas: u.notas } : null, revisado: novedad.revisado, error: novedad.error,
-    autoinstalable: hayNueva && INSTALADO_WIN && !!u.exe && !!u.suma, enCurso: novedad.enCurso, historial: (h.rows[0]?.historial || []).slice(-10) };
+    autoinstalable: hayNueva && INSTALADO_WIN && !SERVICIO && !!u.exe && !!u.suma, servicio: SERVICIO, enCurso: novedad.enCurso, historial: (h.rows[0]?.historial || []).slice(-10) };
 }
 async function actualizarAhora() {
   const u = novedad.ultima;
   if (!u || cmpVersion(u.version, VERSION_APP) <= 0) throw new Fallo('No hay una versión más nueva');
+  if (SERVICIO) throw new Fallo('En modo servicio, instala la versión nueva desde la cuenta de Windows de la administración: descarga el instalador y ábrelo. El servicio vuelve a iniciarse solo en unos minutos.');
   if (!INSTALADO_WIN) throw new Fallo('La actualización con un clic solo existe en Windows con el instalador. En este equipo, reemplaza los archivos por los de la versión nueva y reinicia.');
   if (!u.exe || !u.suma || !u.exe.startsWith(ORIGEN_DESCARGAS) || !u.suma.startsWith(ORIGEN_DESCARGAS)) throw new Fallo('La versión publicada no trae un instalador verificable');
   if (novedad.enCurso) throw new Fallo('Ya hay una actualización en curso');
@@ -978,7 +984,7 @@ async function api(req, res, url) {
       https: t.estado === 'conectado', tunel: t.modo, respaldo: rs.configurado, respaldoOk: !!rs.ultimo?.ok,
       admins: r.rows.filter(x => x.rol === 'admin').length, admins2: r.rows.filter(x => x.rol === 'admin' && con2.has(x.id)).length,
       comite: r.rows.filter(x => x.rol === 'comite').length, comite2: r.rows.filter(x => x.rol === 'comite' && con2.has(x.id)).length,
-      llave: LLAVE.buf ? LLAVE.modo : 'error', llaveError: LLAVE.error, disco: await cifradoDisco(), sistema: process.platform } });
+      llave: LLAVE.buf ? LLAVE.modo : 'error', llaveError: LLAVE.error, disco: await cifradoDisco(), sistema: process.platform, servicio: SERVICIO } });
   }
   if (ruta.startsWith('/api/correo/')) {   // solo administración
     const adm = await como(uid, tx => tx.query(`select public.es_admin() as ok`)); if (!adm.rows[0]?.ok) throw new Fallo('Solo la administración puede configurar el correo', 403);

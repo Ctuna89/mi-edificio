@@ -45,9 +45,11 @@ cp local/server.mjs local/lanzar.mjs local/cliente.js local/base.sql local/packa
 (cd "$ETAPA/local" && npm ci --omit=dev --silent)
 cp LICENSE "$ETAPA/LICENSE.txt"
 cp instalador/windows/*.vbs instalador/windows/LEEME.txt "$ETAPA/"
+# el script del modo servicio: Windows PowerShell lee UTF-8 solo si lleva BOM (por los acentos)
+{ printf '\xEF\xBB\xBF'; cat instalador/windows/servicio.ps1; } > "$ETAPA/servicio.ps1"
 echo "$VERSION" > "$ETAPA/instalado.txt"
 # los archivos de texto que abre Windows van con saltos de línea de Windows
-sed -i 's/\r$//; s/$/\r/' "$ETAPA"/*.vbs "$ETAPA/LEEME.txt" "$ETAPA/LICENSE.txt"
+sed -i 's/\r$//; s/$/\r/' "$ETAPA"/*.vbs "$ETAPA/LEEME.txt" "$ETAPA/LICENSE.txt" "$ETAPA/servicio.ps1"
 node instalador/icono.mjs "$ETAPA/icono.ico"
 
 # 3. El instalador

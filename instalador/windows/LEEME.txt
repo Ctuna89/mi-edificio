@@ -10,6 +10,16 @@ No se borran al actualizar ni al desinstalar.
 
 Para actualizar, instala la versión nueva encima: se conservan los datos.
 
+Computador compartido con conserjería (modo servicio)
+  Si al instalar respondiste que lo usan los conserjes y elegiste el modo servicio:
+  - Mi Edificio arranca al encender el computador, sin iniciar sesión (tarea programada
+    "Mi Edificio", cuenta "Servicio local").
+  - Los datos están en C:\ProgramData\MiEdificio\datos: solo los pueden abrir el servicio, la
+    cuenta que lo instaló y los administradores. Las cuentas estándar de conserjería no.
+  - En el escritorio de todos los usuarios queda el acceso "Mi Edificio".
+  - Para actualizar, instala la versión nueva desde la cuenta que lo instaló; el servicio vuelve
+    a iniciarse solo en unos minutos.
+
 Para usar otro puerto, crea en esa carpeta de datos un archivo puerto.txt con el número y reinicia.
 
 Incluye Node.js (licencia MIT) y cloudflared de Cloudflare (licencia Apache 2.0).
