@@ -1171,6 +1171,40 @@ create table if not exists public.chat_retirados (
   foto        text not null default '',
   ts          timestamptz not null default now()
 );
+-- Cifrado de extremo a extremo: los mensajes van cifrados (AES-256-GCM) con la llave del chat de su versión; el
+-- servidor nunca ve el texto ni las fotos. version/iv/ct: versión de la llave, vector inicial y texto cifrado (base64).
+alter table public.chat_mensajes  add column if not exists version int;
+alter table public.chat_mensajes  add column if not exists iv text;
+alter table public.chat_mensajes  add column if not exists ct text;
+alter table public.chat_retirados add column if not exists version int;
+alter table public.chat_retirados add column if not exists iv text;
+alter table public.chat_retirados add column if not exists ct text;
+-- Llave de cada cuenta (ECDH P-256): la pública, y la privada cifrada en el navegador con una llave derivada de la
+-- contraseña de la cuenta (PBKDF2), para abrirla en otro equipo. La privada cifrada solo la lee su dueño.
+create table if not exists public.chat_llaves (
+  uid         uuid primary key references public.usuarios(id) on delete cascade,
+  edificio_id uuid references public.edificios(id) on delete cascade,
+  publica     text not null check (length(publica) between 40 and 200),
+  huella      text not null default '',
+  privada     text not null check (length(privada) <= 1000),
+  iv          text not null,
+  sal         text not null,
+  iter        int not null check (iter >= 100000),
+  ts          timestamptz not null default now()
+);
+-- La llave del chat (una por versión) cifrada para cada participante: solo la lee su destinatario
+create table if not exists public.chat_claves (
+  edificio_id uuid references public.edificios(id) on delete cascade,
+  version     int not null check (version > 0),
+  uid         uuid not null references public.usuarios(id) on delete cascade,
+  clave       text not null,
+  iv          text not null,
+  de_uid      uuid,
+  de_publica  text not null,
+  para_huella text not null,
+  ts          timestamptz not null default now(),
+  primary key (edificio_id, version, uid)
+);
 -- Avisos entre vecinos (venta, regalo, busco, servicios, préstamo). La comunidad no participa en pagos.
 create table if not exists public.mercado_avisos (
   id            uuid primary key default gen_random_uuid(),
@@ -1338,7 +1372,7 @@ begin
   end if;
 
   select id into def from public.edificios order by creado, id limit 1;
-  foreach t in array array['empresas','usuarios','unidades','gastos','gasto_unidades','reservas','incidencias','conversaciones','mensajes','comunicados','documentos','encomiendas','visitas','activos','registros','ot','encuestas','votos','push_subs','archivos_por_borrar','estacionamientos','estacionamiento_usos','pagos','convenios','convenio_cuotas','caja_movimientos','lecturas','fondos','fondo_movimientos','cargos','indicadores','multas_catalogo','infracciones','infraccion_eventos','infraccion_votos','contactos','auditoria','consentimientos','solicitudes_datos','polizas','siniestros','unidad_documentos','condiciones_especiales','suspensiones','suspension_votos','suspension_eventos','registro_personas','registro_confirmaciones','asambleas','asamblea_poderes','asamblea_asistencia','asamblea_mociones','asamblea_votos','correos','certificados','banco_movimientos','banco_pagadores','presupuestos','emergencia_responsables','emergencia_simulacros','proveedores','contratos','turnos','novedades','unidad_vehiculos','unidad_mascotas','unidad_espacios','comunicado_lecturas','usuario_unidades','proveedor_ingresos','plantillas','facturas','unidad_propietarios','chat_mensajes','chat_retirados','mercado_avisos','tecnicos','tecnico_opiniones']
+  foreach t in array array['empresas','usuarios','unidades','gastos','gasto_unidades','reservas','incidencias','conversaciones','mensajes','comunicados','documentos','encomiendas','visitas','activos','registros','ot','encuestas','votos','push_subs','archivos_por_borrar','estacionamientos','estacionamiento_usos','pagos','convenios','convenio_cuotas','caja_movimientos','lecturas','fondos','fondo_movimientos','cargos','indicadores','multas_catalogo','infracciones','infraccion_eventos','infraccion_votos','contactos','auditoria','consentimientos','solicitudes_datos','polizas','siniestros','unidad_documentos','condiciones_especiales','suspensiones','suspension_votos','suspension_eventos','registro_personas','registro_confirmaciones','asambleas','asamblea_poderes','asamblea_asistencia','asamblea_mociones','asamblea_votos','correos','certificados','banco_movimientos','banco_pagadores','presupuestos','emergencia_responsables','emergencia_simulacros','proveedores','contratos','turnos','novedades','unidad_vehiculos','unidad_mascotas','unidad_espacios','comunicado_lecturas','usuario_unidades','proveedor_ingresos','plantillas','facturas','unidad_propietarios','chat_mensajes','chat_retirados','mercado_avisos','tecnicos','tecnico_opiniones','chat_llaves','chat_claves']
   loop
     execute format('alter table public.%I add column if not exists edificio_id uuid references public.edificios(id) on delete cascade', t);
     execute format('select count(*) from public.%I where edificio_id is null', t) into n;
@@ -1456,7 +1490,7 @@ $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['empresas','unidades','gastos','gasto_unidades','reservas','incidencias','conversaciones','mensajes','comunicados','documentos','encomiendas','visitas','activos','registros','ot','encuestas','votos','push_subs','archivos_por_borrar','estacionamientos','estacionamiento_usos','pagos','convenios','convenio_cuotas','caja_movimientos','lecturas','fondos','fondo_movimientos','cargos','indicadores','multas_catalogo','infracciones','infraccion_eventos','infraccion_votos','contactos','auditoria','consentimientos','solicitudes_datos','polizas','siniestros','unidad_documentos','condiciones_especiales','suspensiones','suspension_votos','suspension_eventos','registro_personas','registro_confirmaciones','asambleas','asamblea_poderes','asamblea_asistencia','asamblea_mociones','asamblea_votos','correos','certificados','banco_movimientos','banco_pagadores','presupuestos','emergencia_responsables','emergencia_simulacros','proveedores','contratos','turnos','novedades','unidad_vehiculos','unidad_mascotas','unidad_espacios','comunicado_lecturas','usuario_unidades','proveedor_ingresos','plantillas','facturas','unidad_propietarios','chat_mensajes','chat_retirados','mercado_avisos','tecnicos','tecnico_opiniones']
+  foreach t in array array['empresas','unidades','gastos','gasto_unidades','reservas','incidencias','conversaciones','mensajes','comunicados','documentos','encomiendas','visitas','activos','registros','ot','encuestas','votos','push_subs','archivos_por_borrar','estacionamientos','estacionamiento_usos','pagos','convenios','convenio_cuotas','caja_movimientos','lecturas','fondos','fondo_movimientos','cargos','indicadores','multas_catalogo','infracciones','infraccion_eventos','infraccion_votos','contactos','auditoria','consentimientos','solicitudes_datos','polizas','siniestros','unidad_documentos','condiciones_especiales','suspensiones','suspension_votos','suspension_eventos','registro_personas','registro_confirmaciones','asambleas','asamblea_poderes','asamblea_asistencia','asamblea_mociones','asamblea_votos','correos','certificados','banco_movimientos','banco_pagadores','presupuestos','emergencia_responsables','emergencia_simulacros','proveedores','contratos','turnos','novedades','unidad_vehiculos','unidad_mascotas','unidad_espacios','comunicado_lecturas','usuario_unidades','proveedor_ingresos','plantillas','facturas','unidad_propietarios','chat_mensajes','chat_retirados','mercado_avisos','tecnicos','tecnico_opiniones','chat_llaves','chat_claves']
   loop
     execute format('alter table public.%I alter column edificio_id set default public.mi_edificio()', t);
   end loop;
@@ -4723,6 +4757,8 @@ alter table public.facturas         enable row level security;
 alter table public.unidad_propietarios enable row level security;
 alter table public.chat_mensajes    enable row level security;
 alter table public.chat_retirados   enable row level security;
+alter table public.chat_llaves      enable row level security;
+alter table public.chat_claves      enable row level security;
 alter table public.mercado_avisos   enable row level security;
 alter table public.tecnicos         enable row level security;
 alter table public.tecnico_opiniones enable row level security;
@@ -5011,9 +5047,144 @@ $$;
 create or replace function privado.yo() returns public.usuarios
 language sql stable security definer set search_path = public as $$ select * from public.usuarios where id = auth.uid() $$;
 
+create or replace function privado.en_chat_de(p_uid uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select u.estado = 'activo' and case u.rol
+      when 'residente' then true when 'propietario' then true when 'comite' then true
+      when 'admin' then coalesce((e.comunidad ->> 'admin_en_chat')::boolean, false)
+      when 'conserje' then coalesce((e.comunidad ->> 'conserjeria_en_chat')::boolean, false)
+      else false end
+    from public.usuarios u join public.edificios e on e.id = u.edificio_id where u.id = p_uid), false)
+$$;
+create or replace function privado.chat_version(p_e uuid) returns int
+language sql stable security definer set search_path = public as $$
+  select coalesce(max(version), 0) from public.chat_claves where edificio_id = p_e
+$$;
+-- Hay que renovar la llave si alguien que tiene la vigente ya no participa (salió, se le quitó el acceso)
+create or replace function privado.chat_renovar(p_e uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.chat_claves k where k.edificio_id = p_e and k.version = privado.chat_version(p_e) and not privado.en_chat_de(k.uid))
+$$;
+
+-- La huella (para comparar en persona) la calcula la base: no la elige el navegador
+create or replace function privado.chat_llaves_antes() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare u public.usuarios;
+begin
+  new.huella := upper(substr(encode(sha256(decode(new.publica, 'base64')), 'hex'), 1, 24));
+  new.ts := now();
+  if tg_op = 'UPDATE' then
+    new.uid := old.uid; new.edificio_id := old.edificio_id;
+    if new.publica is distinct from old.publica then
+      -- llave nueva: las llaves del chat cifradas para la anterior ya no sirven, y todos lo ven
+      delete from public.chat_claves where uid = old.uid;
+      select * into u from public.usuarios where id = old.uid;
+      perform set_config('mi_edificio.interno', '1', true);
+      insert into public.chat_mensajes (edificio_id, autor, rol, sistema, texto) values (old.edificio_id, 'Chat', u.rol, true,
+        '🔑 La llave de seguridad de ' || coalesce(u.nombre, 'una cuenta') || coalesce(' (' || case when u.rol in ('residente','propietario') then u.depto end || ')', '')
+        || ' cambió (entró con una contraseña nueva o desde un equipo sin su llave). Los mensajes anteriores ya no los puede leer.');
+      perform set_config('mi_edificio.interno', '', true);
+    end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists chat_llaves_antes on public.chat_llaves;
+create trigger chat_llaves_antes before insert or update on public.chat_llaves for each row execute function privado.chat_llaves_antes();
+
+-- Estado del cifrado para los participantes: versión vigente, si hay que renovarla, y quién tiene la llave
+create or replace function public.chat_estado() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare e uuid := public.mi_edificio(); v int;
+begin
+  if not public.en_chat() then raise exception 'No participas del chat de la comunidad'; end if;
+  v := privado.chat_version(e);
+  return jsonb_build_object('version', v, 'renovar', privado.chat_renovar(e),
+    'miembros', coalesce((select jsonb_agg(jsonb_build_object('uid', u.id, 'nombre', u.nombre,
+        'depto', case when u.rol in ('residente','propietario') then u.depto end, 'rol', u.rol, 'publica', l.publica, 'huella', l.huella,
+        'tiene', exists (select 1 from public.chat_claves k where k.edificio_id = e and k.version = v and k.uid = u.id and k.para_huella = l.huella),
+        'requiere_comite', u.rol in ('admin','conserje')) order by u.nombre)
+      from public.usuarios u left join public.chat_llaves l on l.uid = u.id
+      where u.edificio_id = e and privado.en_chat_de(u.id)), '[]'::jsonb));
+end $$;
+
+-- Guarda llaves del chat cifradas para otros participantes. La administración y la conserjería solo la reciben de
+-- alguien del comité (el comité las invitó); y solo para la llave pública que cada uno tiene publicada.
+create or replace function privado.chat_insertar_claves(p_e uuid, p_version int, p_claves jsonb, p_anunciar boolean) returns int
+language plpgsql security definer set search_path = public as $$
+declare x jsonb; u public.usuarios; l public.chat_llaves; n int := 0; rc int; nuevo boolean;
+  yo public.usuarios := privado.yo(); mia text := (select publica from public.chat_llaves where uid = auth.uid());
+begin
+  if mia is null then raise exception 'Primero crea tu llave del chat'; end if;
+  for x in select * from jsonb_array_elements(coalesce(p_claves, '[]'::jsonb)) loop
+    select * into u from public.usuarios where id = (x ->> 'uid')::uuid and edificio_id = p_e;
+    if not found or not privado.en_chat_de(u.id) then continue; end if;
+    if u.rol in ('admin','conserje') and yo.rol <> 'comite' and u.id <> yo.id then continue; end if;
+    select * into l from public.chat_llaves where uid = u.id;
+    if not found or l.huella is distinct from x ->> 'para_huella' then continue; end if;
+    if coalesce(x ->> 'clave', '') = '' or coalesce(x ->> 'iv', '') = '' or length(x ->> 'clave') > 200 or length(x ->> 'iv') > 40 then continue; end if;
+    nuevo := not exists (select 1 from public.chat_claves where uid = u.id);
+    insert into public.chat_claves (edificio_id, version, uid, clave, iv, de_uid, de_publica, para_huella)
+    values (p_e, p_version, u.id, x ->> 'clave', x ->> 'iv', yo.id, mia, l.huella) on conflict (edificio_id, version, uid) do nothing;
+    get diagnostics rc = row_count; n := n + rc;
+    if rc > 0 and nuevo and p_anunciar then
+      perform set_config('mi_edificio.interno', '1', true);
+      insert into public.chat_mensajes (edificio_id, autor, rol, sistema, texto) values (p_e, 'Chat', u.rol, true,
+        '🔐 ' || u.nombre || coalesce(' (' || case when u.rol in ('residente','propietario') then u.depto end || ')', '')
+        || case u.rol when 'admin' then ', de la administración,' when 'conserje' then ', de la conserjería,' when 'comite' then ', del comité,' else '' end || ' entró al chat.');
+      perform set_config('mi_edificio.interno', '', true);
+    end if;
+  end loop;
+  return n;
+end $$;
+
+-- Entregar la llave vigente a quienes les falta (lo hace el navegador de un participante que ya la tiene)
+create or replace function public.chat_entregar(p_version int, p_claves jsonb) returns int
+language plpgsql security definer set search_path = public as $$
+declare e uuid := public.mi_edificio();
+begin
+  if not public.en_chat() then raise exception 'No participas del chat de la comunidad'; end if;
+  if p_version <> privado.chat_version(e) then raise exception 'La llave del chat ya se renovó'; end if;
+  if not exists (select 1 from public.chat_claves k join public.chat_llaves l on l.uid = k.uid and l.huella = k.para_huella
+                 where k.edificio_id = e and k.version = p_version and k.uid = auth.uid()) then
+    raise exception 'No tienes la llave vigente del chat';
+  end if;
+  return privado.chat_insertar_claves(e, p_version, p_claves, true);
+end $$;
+
+-- Nueva versión de la llave: la primera, o cuando alguien que la tenía dejó de participar. Solo quien tiene la
+-- vigente puede renovarla (así nadie se salta la aprobación del comité creando una llave propia).
+create or replace function public.chat_nueva_version(p_version int, p_claves jsonb) returns int
+language plpgsql security definer set search_path = public as $$
+declare e uuid := public.mi_edificio(); v int; n int;
+begin
+  if not public.en_chat() then raise exception 'No participas del chat de la comunidad'; end if;
+  perform 1 from public.edificios where id = e for update;
+  v := privado.chat_version(e);
+  if p_version <> v + 1 then raise exception 'La llave del chat ya se renovó'; end if;
+  if v = 0 then
+    if public.mi_rol() in ('admin','conserje') then raise exception 'El primer participante debe ser un vecino o el comité'; end if;
+  else
+    if not privado.chat_renovar(e) then raise exception 'La llave del chat ya se renovó'; end if;
+    if not exists (select 1 from public.chat_claves k join public.chat_llaves l on l.uid = k.uid and l.huella = k.para_huella
+                   where k.edificio_id = e and k.version = v and k.uid = auth.uid()) then
+      raise exception 'No tienes la llave vigente del chat';
+    end if;
+  end if;
+  n := privado.chat_insertar_claves(e, p_version, p_claves, false);
+  if not exists (select 1 from public.chat_claves where edificio_id = e and version = p_version and uid = auth.uid()) then
+    raise exception 'La llave nueva debe incluirte';
+  end if;
+  perform set_config('mi_edificio.interno', '1', true);
+  insert into public.chat_mensajes (edificio_id, autor, rol, sistema, texto) values (e, 'Chat', 'comite', true,
+    case when p_version = 1 then '🔐 El chat está cifrado de extremo a extremo: solo sus participantes pueden leerlo; ni el servidor ni los respaldos.'
+         else '🔐 Se renovó la llave del chat porque cambiaron los participantes: quienes salieron no pueden leer lo que se escriba ahora.' end);
+  perform set_config('mi_edificio.interno', '', true);
+  return n;
+end $$;
+
 create or replace function privado.chat_antes() returns trigger
 language plpgsql security definer set search_path = public as $$
-declare u public.usuarios; motivo text;
+declare u public.usuarios; motivo text; v int;
 begin
   if tg_op = 'INSERT' then
     new.ts := now(); new.oculto := false; new.oculto_por := null; new.oculto_motivo := ''; new.oculto_at := null;
@@ -5022,8 +5193,17 @@ begin
     u := privado.yo();
     new.uid := u.id; new.autor := u.nombre; new.rol := u.rol; new.sistema := false;
     new.depto := case when u.rol in ('residente','propietario') then u.depto end;
-    new.texto := trim(coalesce(new.texto, '')); new.foto := coalesce(new.foto, '');
-    if new.texto = '' and new.foto = '' then raise exception 'Escribe un mensaje'; end if;
+    -- solo mensajes cifrados, con la llave vigente y sin participantes que ya salieron
+    v := privado.chat_version(new.edificio_id);
+    if v = 0 or new.version is distinct from v or privado.chat_renovar(new.edificio_id) then
+      raise exception 'El chat necesita una llave nueva: vuelve a intentarlo';
+    end if;
+    if not exists (select 1 from public.chat_claves k join public.chat_llaves l on l.uid = k.uid and l.huella = k.para_huella
+                   where k.edificio_id = new.edificio_id and k.version = v and k.uid = u.id) then
+      raise exception 'Aún no tienes la llave del chat';
+    end if;
+    if coalesce(new.ct, '') = '' or coalesce(new.iv, '') = '' or length(new.ct) > 12000 then raise exception 'Mensaje no válido'; end if;
+    new.texto := ''; new.foto := coalesce(new.foto, '');
     if new.foto <> '' and new.foto not like new.edificio_id || '/chat/%' then raise exception 'Foto no válida'; end if;
     if new.responde_a is not null and not exists (select 1 from public.chat_mensajes where id = new.responde_a and edificio_id = new.edificio_id) then new.responde_a := null; end if;
     if (select count(*) from public.chat_mensajes where uid = u.id and ts > now() - interval '1 minute') >= 20 then
@@ -5037,9 +5217,9 @@ begin
   if not new.oculto then raise exception 'Los mensajes no se editan: puedes retirarlo y escribir otro'; end if;
   if old.uid is distinct from auth.uid() and public.mi_rol() is distinct from 'comite' then raise exception 'Solo su autor o el comité pueden retirar un mensaje'; end if;
   motivo := nullif(trim(coalesce(new.oculto_motivo, '')), '');
-  insert into public.chat_retirados (mensaje_id, edificio_id, texto, foto) values (old.id, old.edificio_id, old.texto, old.foto) on conflict do nothing;
+  insert into public.chat_retirados (mensaje_id, edificio_id, texto, foto, version, iv, ct) values (old.id, old.edificio_id, old.texto, old.foto, old.version, old.iv, old.ct) on conflict do nothing;
   new := old;
-  new.oculto := true; new.oculto_por := auth.uid(); new.oculto_at := now(); new.texto := ''; new.foto := '';
+  new.oculto := true; new.oculto_por := auth.uid(); new.oculto_at := now(); new.texto := ''; new.foto := ''; new.iv := null; new.ct := null;
   new.oculto_motivo := case when old.uid = auth.uid() then 'Retirado por su autor' else 'Retirado por el comité' || coalesce(': ' || left(motivo, 200), '') end;
   return new;
 end $$;
@@ -5170,6 +5350,8 @@ begin
       union all select x.foto from public.chat_retirados x join public.chat_mensajes c on c.id = x.mensaje_id where c.edificio_id = e.id and c.ts < now() - make_interval(months => m) and x.foto <> '') z;
     if ps is not null then perform privado.encolar_archivos(e.id, array(select p from unnest(ps) p where p like e.id || '/chat/%')); end if;
     delete from public.chat_mensajes where edificio_id = e.id and ts < now() - make_interval(months => m);
+    delete from public.chat_claves k where k.edificio_id = e.id and k.version < privado.chat_version(e.id)
+      and not exists (select 1 from public.chat_mensajes c where c.edificio_id = e.id and c.version = k.version);
     select array_agg(f) into ps from public.mercado_avisos a, unnest(a.fotos) f
       where a.edificio_id = e.id and (a.estado = 'cerrado' or a.vence < public.hoy()) and greatest(a.ts::date, a.vence) < public.hoy() - 180;
     if ps is not null then perform privado.encolar_archivos(e.id, array(select p from unnest(ps) p where p like e.id || '/mercado/%')); end if;
@@ -5181,6 +5363,10 @@ select public._pol('chat_mensajes','chat_sel','select','public.en_chat()');
 select public._pol('chat_mensajes','chat_ins','insert','public.en_chat()');
 select public._pol('chat_mensajes','chat_upd','update','public.en_chat()');
 select public._pol('chat_retirados','chr_sel','select','public.mi_rol() = ''comite''');
+select public._pol('chat_llaves','chl_sel','select','uid = auth.uid()');
+select public._pol('chat_llaves','chl_ins','insert','uid = auth.uid()');
+select public._pol('chat_llaves','chl_upd','update','uid = auth.uid()');
+select public._pol('chat_claves','chk_sel','select','uid = auth.uid() and public.en_chat()');
 select public._pol('mercado_avisos','mer_sel','select','public.mi_rol() in (''residente'',''propietario'',''comite'',''admin'',''conserje'') and (not oculto or uid = auth.uid() or public.mi_rol() in (''comite'',''admin''))');
 select public._pol('mercado_avisos','mer_ins','insert','public.mi_rol() in (''residente'',''propietario'',''comite'')');
 select public._pol('mercado_avisos','mer_upd','update','uid = auth.uid() or public.mi_rol() in (''comite'',''admin'')');
@@ -5270,7 +5456,7 @@ create policy "fotos_delete" on storage.objects for delete to authenticated usin
 do $$
 declare t text;
 begin
-  foreach t in array array['edificios','empresas','usuarios','unidades','gastos','gasto_unidades','reservas','incidencias','conversaciones','mensajes','comunicados','documentos','encomiendas','visitas','activos','registros','ot','encuestas','votos','estacionamientos','estacionamiento_usos','pagos','convenios','convenio_cuotas','caja_movimientos','lecturas','fondos','fondo_movimientos','cargos','indicadores','multas_catalogo','infracciones','infraccion_eventos','infraccion_votos','contactos','auditoria','consentimientos','solicitudes_datos','polizas','siniestros','unidad_documentos','condiciones_especiales','suspensiones','suspension_votos','suspension_eventos','registro_personas','registro_confirmaciones','asambleas','asamblea_poderes','asamblea_asistencia','asamblea_mociones','asamblea_votos','correos','certificados','banco_movimientos','banco_pagadores','presupuestos','emergencia_responsables','emergencia_simulacros','proveedores','contratos','turnos','novedades','unidad_vehiculos','unidad_mascotas','unidad_espacios','comunicado_lecturas','usuario_unidades','proveedor_ingresos','plantillas','facturas','unidad_propietarios','chat_mensajes','chat_retirados','mercado_avisos','tecnicos','tecnico_opiniones']
+  foreach t in array array['edificios','empresas','usuarios','unidades','gastos','gasto_unidades','reservas','incidencias','conversaciones','mensajes','comunicados','documentos','encomiendas','visitas','activos','registros','ot','encuestas','votos','estacionamientos','estacionamiento_usos','pagos','convenios','convenio_cuotas','caja_movimientos','lecturas','fondos','fondo_movimientos','cargos','indicadores','multas_catalogo','infracciones','infraccion_eventos','infraccion_votos','contactos','auditoria','consentimientos','solicitudes_datos','polizas','siniestros','unidad_documentos','condiciones_especiales','suspensiones','suspension_votos','suspension_eventos','registro_personas','registro_confirmaciones','asambleas','asamblea_poderes','asamblea_asistencia','asamblea_mociones','asamblea_votos','correos','certificados','banco_movimientos','banco_pagadores','presupuestos','emergencia_responsables','emergencia_simulacros','proveedores','contratos','turnos','novedades','unidad_vehiculos','unidad_mascotas','unidad_espacios','comunicado_lecturas','usuario_unidades','proveedor_ingresos','plantillas','facturas','unidad_propietarios','chat_mensajes','chat_retirados','mercado_avisos','tecnicos','tecnico_opiniones','chat_llaves','chat_claves']
   loop
     begin
       execute format('alter publication supabase_realtime add table public.%I', t);

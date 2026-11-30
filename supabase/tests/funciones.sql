@@ -812,34 +812,74 @@ select t.ok(privado.recordar_mantenciones((public.hoy() + time '21:00') at time 
 select t.soy(:'a2'); select t.ok((select count(*) = 0 from ot) and (select count(*) = 0 from proveedor_ingresos), 'los residentes no ven las órdenes ni la portería');
 \echo 'OK: aviso a los residentes y visita en portería'
 
--- ============ chat de la comunidad ============
+-- ============ chat de la comunidad (cifrado de extremo a extremo) ============
+-- En SQL no se cifra de verdad: se usan valores de prueba. Lo que se prueba son las reglas del servidor.
+reset role; select set_config('request.jwt.claim.sub', '', false);
+create or replace function t.llave(semilla text) returns text language sql as $$ select encode(sha256(convert_to(semilla, 'UTF8')) || sha256(convert_to(semilla || '2', 'UTF8')), 'base64') $$;
+create or replace function t.clave_para(u uuid) returns jsonb language sql security definer as $$
+  select jsonb_build_object('uid', u, 'clave', 'Q0xBVkVDSUZSQURB', 'iv', 'aXZpdml2aXZpdml2', 'para_huella', (select huella from public.chat_llaves where uid = u)) $$;
+grant execute on function t.llave(text), t.clave_para(uuid) to authenticated;
 select t.soy(:'a2');
-insert into chat_mensajes (texto) values ('Hola vecinos, ¿alguien tiene una escalera?') returning id as cm1 \gset
-select t.ok((select autor = 'Rita' and depto = '101' and rol = 'propietario' from chat_mensajes where id = :'cm1'), 'el autor y la unidad los pone la base de datos');
-insert into chat_mensajes (texto, autor, depto) values ('x', 'Otra persona', '102');
-select t.ok((select count(*) = 0 from chat_mensajes where autor = 'Otra persona' or depto = '102'), 'no se puede firmar como otra persona ni otra unidad');
-select t.falla(format($$update chat_mensajes set texto = 'otra cosa' where id = %L$$, :'cm1'), 'editar un mensaje');
-select t.soy(:'a3'); insert into chat_mensajes (texto, responde_a) values ('Yo tengo una, depto 102', :'cm1') returning id as cm2 \gset
+select t.falla($$insert into chat_mensajes (texto) values ('hola')$$, 'un mensaje sin cifrar');
+insert into chat_llaves (uid, publica, privada, iv, sal, iter) values (auth.uid(), t.llave('rita'), 'cifrada', 'iv', 'sal', 600000);
+select t.ok((select length(huella) = 24 from chat_llaves where uid = auth.uid()), 'la huella de la llave la calcula la base');
+select public.chat_nueva_version(1, jsonb_build_array(t.clave_para(:'a2')));
+select t.ok((select count(*) = 1 from chat_mensajes where sistema and texto like '%cifrado de extremo a extremo%'), 'la primera llave activa el chat cifrado y se anuncia');
+insert into chat_mensajes (texto, version, iv, ct) values ('esto no se guarda', 1, 'aXY=', 'Q0lGUkFETw==') returning id as cm1 \gset
+select t.ok((select texto = '' and ct = 'Q0lGUkFETw==' and autor = 'Rita' and depto = '101' from chat_mensajes where id = :'cm1'), 'el servidor guarda solo el texto cifrado (y el autor lo pone la base)');
+select t.falla($$insert into chat_mensajes (version, iv, ct) values (2, 'aXY=', 'Q0k=')$$, 'cifrar con una llave que no es la vigente');
+select t.falla(format($$update chat_mensajes set ct = 'b3Rybw==' where id = %L$$, :'cm1'), 'editar un mensaje');
+select t.soy(:'a3');
+insert into chat_llaves (uid, publica, privada, iv, sal, iter) values (auth.uid(), t.llave('pedro'), 'cifrada', 'iv', 'sal', 600000);
+select t.ok((select count(*) = 1 from chat_llaves), 'cada uno ve solo su propia llave (la privada va cifrada con su contraseña)');
+select t.falla($$insert into chat_mensajes (version, iv, ct) values (1, 'aXY=', 'Q0k=')$$, 'escribir sin haber recibido la llave del chat');
+select t.falla($$select public.chat_nueva_version(2, jsonb_build_array(t.clave_para(auth.uid())))$$, 'crear una llave propia para saltarse la entrega');
+select t.ok((select (x ->> 'version')::int = 1 and exists (select 1 from jsonb_array_elements(x -> 'miembros') m where m ->> 'nombre' = 'Pedro' and not (m ->> 'tiene')::boolean)
+  from public.chat_estado() x), 'el estado indica a quién le falta la llave');
+select t.soy(:'a2'); select public.chat_entregar(1, jsonb_build_array(t.clave_para(:'a3')));
+select t.ok((select count(*) = 1 from chat_mensajes where sistema and texto like '%Pedro (102) entró al chat%'), 'quien recibe la llave entra al chat, a la vista de todos');
+select t.soy(:'a3'); insert into chat_mensajes (version, iv, ct, responde_a) values (1, 'aXY=', 'UkVTUFVFU1RB', :'cm1') returning id as cm2 \gset
+select t.ok((select count(*) = 1 from chat_claves), 'cada uno lee solo la llave cifrada para él');
 select t.falla(format($$update chat_mensajes set oculto = true where id = %L$$, :'cm1'), 'retirar el mensaje de otra persona');
 select t.soy(:'a1'); select t.ok((select count(*) = 0 from chat_mensajes), 'la administración no ve el chat si el comité no la invita');
-select t.falla($$insert into chat_mensajes (texto) values ('hola')$$, 'la administración escribe en el chat sin invitación');
+select t.falla($$select public.chat_estado()$$, 'la administración consulta quién participa sin invitación');
 select t.falla(format($$update edificios set comunidad = '{"admin_en_chat":true}' where id = %L$$, :'ea'), 'la administración se invita sola editando el edificio');
 select t.falla($$select public.configurar_chat(true, false)$$, 'la administración se invita sola');
+insert into chat_llaves (uid, publica, privada, iv, sal, iter) values (auth.uid(), t.llave('andrea'), 'cifrada', 'iv', 'sal', 600000);
 select t.soy(:'a4'); select t.ok((select count(*) = 0 from chat_mensajes), 'tampoco la conserjería');
 select t.soy(:'m1'); select t.ok((select count(*) = 0 from chat_mensajes), 'ni las empresas de mantención');
+select t.soy(:'a5');
+insert into chat_llaves (uid, publica, privada, iv, sal, iter) values (auth.uid(), t.llave('cora'), 'cifrada', 'iv', 'sal', 600000);
+select t.soy(:'a2'); select public.chat_entregar(1, jsonb_build_array(t.clave_para(:'a5')));
 select t.soy(:'a5'); select public.configurar_chat(true, false);
-select t.ok((select count(*) = 1 from chat_mensajes where sistema and texto like '%invitó a la administración%'), 'el comité invita a la administración y queda anunciado en el chat');
-select t.soy(:'a1'); select t.ok((select count(*) >= 3 from chat_mensajes), 'invitada, la administración lee el chat');
-insert into chat_mensajes (texto) values ('Gracias por la invitación');
+select t.ok((select count(*) = 1 from chat_mensajes where sistema and texto like '%invitó a la administración%'), 'el comité invita a la administración y queda anunciado');
+select t.soy(:'a2'); select t.ok(public.chat_entregar(1, jsonb_build_array(t.clave_para(:'a1'))) = 0, 'un vecino no le entrega la llave a la administración: lo decide el comité');
+select t.soy(:'a1'); select t.falla($$select public.chat_nueva_version(2, jsonb_build_array(t.clave_para(auth.uid())))$$, 'la administración crea una llave propia');
+select t.falla($$insert into chat_mensajes (version, iv, ct) values (1, 'aXY=', 'Q0k=')$$, 'la administración escribe antes de recibir la llave');
+select t.soy(:'a5'); select t.ok(public.chat_entregar(1, jsonb_build_array(t.clave_para(:'a1'))) = 1, 'alguien del comité le entrega la llave');
+select t.soy(:'a1'); select t.ok((select count(*) >= 3 from chat_mensajes) and (select count(*) = 1 from chat_claves), 'invitada, la administración recibe la llave y lee el chat');
+insert into chat_mensajes (version, iv, ct) values (1, 'aXY=', 'R1JBQ0lBUw==');
 select t.soy(:'a5'); update chat_mensajes set oculto = true, oculto_motivo = 'Datos personales de un tercero' where id = :'cm2';
-select t.ok((select oculto and texto = '' and oculto_motivo = 'Retirado por el comité: Datos personales de un tercero' from chat_mensajes where id = :'cm2'), 'el comité retira un mensaje: queda el aviso, sin el texto');
-select t.ok((select texto = 'Yo tengo una, depto 102' from chat_retirados where mensaje_id = :'cm2'), 'el comité conserva lo que decía');
+select t.ok((select oculto and ct is null and oculto_motivo = 'Retirado por el comité: Datos personales de un tercero' from chat_mensajes where id = :'cm2'), 'el comité retira un mensaje: queda el aviso, sin el contenido');
+select t.ok((select ct = 'UkVTUFVFU1RB' and version = 1 from chat_retirados where mensaje_id = :'cm2'), 'el comité conserva el mensaje (cifrado: lo lee con su llave)');
 select t.soy(:'a3'); select t.ok((select count(*) = 0 from chat_retirados), 'nadie más lo ve');
 select t.soy(:'a2'); update chat_mensajes set oculto = true where id = :'cm1';
 select t.ok((select oculto_motivo = 'Retirado por su autor' from chat_mensajes where id = :'cm1'), 'el autor retira su propio mensaje');
 select t.soy(:'a5'); select public.configurar_chat(false, false);
-select t.soy(:'a1'); select t.ok((select count(*) = 0 from chat_mensajes), 'el comité saca a la administración y deja de ver el chat');
-select t.ok((select count(*) = 0 from auditoria where tabla in ('chat_mensajes','chat_retirados')), 'el chat no pasa por la bitácora de auditoría');
+select t.soy(:'a1'); select t.ok((select count(*) = 0 from chat_mensajes) and (select count(*) = 0 from chat_claves), 'el comité saca a la administración y deja de ver el chat');
+select t.soy(:'a2');
+select t.falla($$insert into chat_mensajes (version, iv, ct) values (1, 'aXY=', 'Q0k=')$$, 'seguir usando la llave que conoce quien salió');
+select t.ok((select (x ->> 'renovar')::boolean from public.chat_estado() x), 'el estado pide renovar la llave');
+select public.chat_nueva_version(2, jsonb_build_array(t.clave_para(:'a2'), t.clave_para(:'a3'), t.clave_para(:'a5'), t.clave_para(:'a1')));
+reset role; select set_config('request.jwt.claim.sub', '', false);
+select t.ok((select count(*) = 3 and bool_and(uid <> :'a1') from chat_claves where version = 2), 'la llave nueva no incluye a quien salió (aunque se la intenten dar)');
+select t.soy(:'a2'); insert into chat_mensajes (version, iv, ct) values (2, 'aXY=', 'TlVFVk8=');
+select t.ok((select count(*) = 1 from chat_mensajes where sistema and texto like '%Se renovó la llave%'), 'la renovación se anuncia');
+select t.soy(:'a3'); update chat_llaves set publica = t.llave('pedro-telefono-nuevo') where uid = auth.uid();
+select t.ok((select count(*) = 0 from chat_claves) and exists (select 1 from chat_mensajes where sistema and texto like '%La llave de seguridad de Pedro (102) cambió%'), 'si cambia la llave de alguien, pierde las anteriores y todos lo ven');
+select t.soy(:'a2'); select t.ok(public.chat_entregar(2, jsonb_build_array(t.clave_para(:'a3'))) = 1, 'y se le vuelve a entregar la vigente');
+reset role; select set_config('request.jwt.claim.sub', '', false);
+select t.ok((select count(*) = 0 from auditoria where tabla in ('chat_mensajes','chat_retirados','chat_llaves','chat_claves')), 'el chat no pasa por la bitácora de auditoría');
 \echo 'OK: chat de la comunidad'
 
 -- ============ avisos entre vecinos ============

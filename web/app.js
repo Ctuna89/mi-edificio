@@ -225,7 +225,7 @@ async function boot(){
   S.session=session; S.uid=session?.user?.id||null;
   S.uid? start() : viewAuth();
 }
-async function salir(){ try{ await pushDesactivar(); }catch(e){} lsSet('verComo',null); return sb.auth.signOut(); }
+async function salir(){ try{ await pushDesactivar(); }catch(e){} try{ await olvidarLlaveChat(); }catch(e){} lsSet('verComo',null); return sb.auth.signOut(); }
 function teardown(){ URLS.clear(); clearViewSubs(); S.globalSubs.forEach(u=>{try{u();}catch(e){}}); S.globalSubs=[]; S.ready=false; S.cfgLoaded=false; S.meLoaded=false; S.cfg=null; S.me=null; S.users={}; S.unidades={}; S.empresas={}; S.activos={}; S.estac={}; }
 function clearViewSubs(){ S.viewSubs.forEach(u=>{ try{u();}catch(e){} }); S.viewSubs=[]; }
 
@@ -238,8 +238,8 @@ function viewAuth(mode='login', msg=''){
   : `<h3>Recuperar contraseña</h3><form id="fAuth"><label class="f"><span>Correo</span><input type="email" name="email" required></label><button class="btn full">Enviar enlace</button></form><div class="links"><a href="#" data-m="login">Volver</a></div>`}</div></div>`);
   $$('[data-m]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault(); viewAuth(a.dataset.m);}));
   $('#fAuth')?.addEventListener('submit', async e=>{ e.preventDefault(); const d=formData(e.target); const b=$('button',e.target); busy(b,true,'Un momento…'); $('#authErr').innerHTML=''; try{
-    if(mode==='login'){ const r=await q(sb.auth.signInWithPassword({email:d.email.trim(), password:d.pass})); if(r?.mfa){ pedirCodigo(c=>q(sb.local.dosPasos.verificar(r.mfa.desafio,c)), ()=>viewAuth()); return; } }
-    else if(mode==='registro'){ const r=await q(sb.auth.signUp({email:d.email.trim(), password:d.pass, options:{emailRedirectTo:location.origin+location.pathname}})); if(!r.session){ viewAuth('login','Cuenta creada. Revisa tu correo para confirmarla y luego inicia sesión.'); return; } }
+    if(mode==='login'){ const r=await q(sb.auth.signInWithPassword({email:d.email.trim(), password:d.pass})); E2E.passPend=d.pass; if(r?.mfa){ pedirCodigo(c=>q(sb.local.dosPasos.verificar(r.mfa.desafio,c)), ()=>viewAuth()); return; } }
+    else if(mode==='registro'){ const r=await q(sb.auth.signUp({email:d.email.trim(), password:d.pass, options:{emailRedirectTo:location.origin+location.pathname}})); if(r.session) E2E.passPend=d.pass; if(!r.session){ viewAuth('login','Cuenta creada. Revisa tu correo para confirmarla y luego inicia sesión.'); return; } }
     else { await q(sb.auth.resetPasswordForEmail(d.email.trim(),{redirectTo:location.origin+location.pathname+'#perfil'})); viewAuth('login','Si el correo existe, recibirás un enlace para cambiar la contraseña.'); return; }
   }catch(err){ $('#authErr').innerHTML=`<div class="err">${esc(traducirAuth(errMsg(err)))}</div>`; busy(b,false); } });
 }
@@ -290,7 +290,9 @@ const selUnidad=id=>(S.misUnidades||[]).length>1&&['residente','propietario'].in
 async function cambiarUnidad(d){ try{ await q(sb.rpc('cambiar_unidad',{p_depto:d})); S.usersW?.reload(); toast('Unidad '+d); }catch(err){ toast(errMsg(err)); } }
 function meKey(){ const m=S.me||{}; return [m.edificio_id,m.rol,m.estado,m.nombre,m.depto,m.empresa_id].join('|'); }
 function cfgKey(){ const c=S.cfg||{}; return [c.id,c.nombre,c.direccion,c.logo,c.color,JSON.stringify(c.espacios||[]),JSON.stringify(c.medidores||[]),JSON.stringify(c.modulos||{}),JSON.stringify(c.comunidad||{})].join('|'); }
-function gate(){ if(S.ready) return; if(!S.cfgLoaded || !S.meLoaded) return; S.ready=true; routeNow(); pushSync(); limpiarArchivos(); }
+function gate(){ if(S.ready) return; if(!S.cfgLoaded || !S.meLoaded) return; S.ready=true; routeNow(); pushSync(); limpiarArchivos();
+  // con la contraseña con que se acaba de entrar se abre (o se crea) la llave del chat cifrado; luego se olvida
+  if(E2E.passPend){ const p=E2E.passPend; E2E.passPend=null; E2E.preparando=prepararLlaveChat(p).catch(e=>console.warn('llave del chat', e)).finally(()=>{ E2E.preparando=null; }); } }
 // Borra del bucket los archivos de filas eliminadas por plazo de conservación (solo administración)
 async function limpiarArchivos(){ try{ if(realRole()!=='admin' || S.me.estado!=='activo') return; const rows=await q(T('archivos_por_borrar').select('id,path').limit(500)); if(!rows.length) return; await sb.storage.from('fotos').remove(rows.map(r=>r.path)); await q(T('archivos_por_borrar').delete().in('id',rows.map(r=>r.id))); }catch(e){ console.warn('limpiarArchivos',e); } }
 
@@ -457,7 +459,10 @@ VIEWS.perfil = function(){
   $('#bDatos').addEventListener('click', async e=>{ busy(e.target,true,'Preparando…'); try{ await descargarMisDatos(); }catch(err){ toast(errMsg(err)); } busy(e.target,false); });
   $('#bBaja').addEventListener('click', async()=>{ if(!await confirmBox('Se borrarán tu nombre, teléfono y unidad, y perderás el acceso. Lo que hayas escrito (mensajes, incidencias) quedará sin tu nombre. Esta acción no se puede deshacer. ¿Eliminar tu cuenta?')) return; try{ await q(sb.rpc('eliminar_mi_cuenta')); toast('Cuenta eliminada'); await salir(); }catch(err){ toast(errMsg(err)); } });
   $('#fP').addEventListener('submit', async e=>{ e.preventDefault(); const d=formData(e.target); try{ await q(T('usuarios').update({nombre:d.nombre.trim(), telefono:d.telefono.trim()}).eq('id',S.uid)); toast('Guardado'); }catch(err){ toast(errMsg(err)); } });
-  $('#fPw').addEventListener('submit', async e=>{ e.preventDefault(); try{ await q(sb.auth.updateUser({password:$('[name=pw]',e.target).value})); toast('Contraseña actualizada'); e.target.reset(); }catch(err){ toast(errMsg(err)); } });
+  $('#fPw').addEventListener('submit', async e=>{ e.preventDefault(); const nueva=$('[name=pw]',e.target).value; try{ await q(sb.auth.updateUser({password:nueva})); toast('Contraseña actualizada'); e.target.reset();
+    const temporal=!!S.session?.user?.clave_temporal; if(S.session?.user) S.session.user.clave_temporal=false;
+    // la llave del chat cifrado queda protegida por la contraseña nueva (si era temporal, se abre o se crea con la nueva)
+    await recifrarLlaveChat(nueva); if(temporal&&!await llaveLocal()) await prepararLlaveChat(nueva).catch(()=>{}); }catch(err){ toast(errMsg(err)); } });
   $('#out').addEventListener('click',()=>salir());
 };
 
@@ -571,6 +576,7 @@ VIEWS.inicio = function(){
   setMain(`<h1>Hola, ${esc(S.me.nombre.split(' ')[0])}</h1>
   ${setupPend?`<div class="note">Falta terminar la configuración inicial del edificio. <a href="#" id="bWizHome">Continuar con el asistente</a></div>`:''}
   ${PUSH_KEY&&pushOk()&&Notification.permission==='default'?`<div class="info">🔔 <a href="#perfil">Activa las notificaciones</a> para enterarte de encomiendas, mensajes y aprobaciones.</div>`:''}
+  ${S.session?.user?.clave_temporal?'<div class="note">🔑 La administración restableció tu contraseña. <a href="#perfil">Cámbiala en Mi cuenta</a> por una que solo tú conozcas.</div>':''}
   ${S.session?.user?.clave_corta?'<div class="note">🔑 Tu contraseña tiene menos de 12 caracteres. Por seguridad, <a href="#perfil">cámbiala en Mi cuenta</a> por una más larga.</div>':''}
   <div id="homeVer"></div><div id="homeTun"></div><div id="homeResp"></div>
   <div id="homeEstado"></div>
@@ -2441,46 +2447,208 @@ const linkify=t=>t.replace(/https:\/\/[^\s<]+/g,u=>`<a href="${u}" target="_blan
 // Teléfonos móviles chilenos: enlace para llamar y para WhatsApp
 const telLinks=t=>t.replace(/(?:\+?56[\s-]?)?9[\s-]?\d{4}[\s-]?\d{4}/g,m0=>{ const d=m0.replace(/\D/g,''); const n=d.startsWith('56')?d:'56'+d; return `<a href="tel:+${n}">${m0}</a> · <a href="https://wa.me/${n}" target="_blank" rel="noopener noreferrer">WhatsApp</a>`; });
 
+// ---------- Cifrado de extremo a extremo del chat ----------
+// Cada cuenta tiene un par de llaves ECDH P-256. La privada se usa desde este navegador (IndexedDB, no exportable) y,
+// para abrirla en otros equipos, se guarda en el servidor cifrada (AES-256-GCM) con una llave derivada de la
+// contraseña de la cuenta (PBKDF2-SHA-256, 600.000 iteraciones, sal propia): el servidor nunca la ve descifrada.
+// El chat tiene una llave común por versión (AES-256-GCM), que cada participante recibe cifrada para su llave pública
+// (ECDH + HKDF). Mensajes y fotos se cifran con ella; el servidor solo guarda texto cifrado.
+const E2E={ ITER:600000, claves:{}, priv:null, pub:null, K:null, uid:null, passPend:null, estado:null };
+const u8=b=>new Uint8Array(b);
+const aB64=b=>{ const a=u8(b); let s=''; for(let i=0;i<a.length;i+=0x8000) s+=String.fromCharCode.apply(null,a.subarray(i,i+0x8000)); return btoa(s); };
+const deB64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const TXT=new TextEncoder();
+const e2eOk=()=>!!(window.crypto?.subtle&&window.indexedDB);
+function idbAbrir(){ return new Promise((res,rej)=>{ const r=indexedDB.open('mi-edificio-chat',2); r.onupgradeneeded=()=>{ if(!r.result.objectStoreNames.contains('llaves')) r.result.createObjectStore('llaves'); }; r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
+async function idbLeer(k){ const db=await idbAbrir(); return new Promise((res,rej)=>{ const r=db.transaction('llaves').objectStore('llaves').get(k); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
+async function idbGuardar(k,v){ const db=await idbAbrir(); return new Promise((res,rej)=>{ const tx=db.transaction('llaves','readwrite'), st=tx.objectStore('llaves'); v===undefined?st.delete(k):st.put(v,k); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); }); }
+async function derivarK(pass, sal, iter){
+  const base=await crypto.subtle.importKey('raw', TXT.encode(pass), 'PBKDF2', false, ['deriveKey']);
+  const s=new Uint8Array([...TXT.encode('mi-edificio/chat/v1|'), ...sal]);   // separa este uso de cualquier otro de la contraseña
+  return crypto.subtle.deriveKey({name:'PBKDF2', hash:'SHA-256', salt:s, iterations:iter}, base, {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']);
+}
+const huellaTxt=h=>String(h||'').match(/.{1,4}/g)?.join(' ')||'';
+async function guardarLlaveLocal(pkcs8, pub, K){
+  const priv=await crypto.subtle.importKey('pkcs8', pkcs8, {name:'ECDH', namedCurve:'P-256'}, false, ['deriveBits']);
+  Object.assign(E2E,{priv, pub, K, uid:S.uid, claves:{}});
+  await idbGuardar(S.uid, {priv, pub, K});
+}
+async function cifrarPrivada(pkcs8, pass){ const sal=crypto.getRandomValues(new Uint8Array(16)), iv=crypto.getRandomValues(new Uint8Array(12)), K=await derivarK(pass, sal, E2E.ITER);
+  return {K, fila:{privada:aB64(await crypto.subtle.encrypt({name:'AES-GCM', iv}, K, pkcs8)), iv:aB64(iv), sal:aB64(sal), iter:E2E.ITER}}; }
+async function crearLlaveChat(pass, existia){
+  const kp=await crypto.subtle.generateKey({name:'ECDH', namedCurve:'P-256'}, true, ['deriveBits']);
+  const pk=await crypto.subtle.exportKey('pkcs8', kp.privateKey), pub=aB64(await crypto.subtle.exportKey('raw', kp.publicKey));
+  const {K, fila}=await cifrarPrivada(pk, pass);
+  await q(existia?T('chat_llaves').update({publica:pub, ...fila}).eq('uid',S.uid):T('chat_llaves').insert({uid:S.uid, publica:pub, ...fila}));
+  await guardarLlaveLocal(pk, pub, K);
+}
+// Con la contraseña con que se acaba de entrar: abre la llave guardada o, si no hay (o esa contraseña no la abre,
+// porque se restableció), crea una nueva. Una contraseña fijada por la administración no se usa.
+async function prepararLlaveChat(pass, {crearSiFalla=true, verificar=false}={}){
+  if(!e2eOk()||!S.uid||S.session?.user?.clave_temporal) return false;
+  const fila=await q(T('chat_llaves').select('*').eq('uid',S.uid).maybeSingle());
+  if(fila){ const K=await derivarK(pass, deB64(fila.sal), fila.iter);
+    // solo si la contraseña no la descifra se crea otra; cualquier otro error se informa y la llave no se toca
+    const pk=await crypto.subtle.decrypt({name:'AES-GCM', iv:deB64(fila.iv)}, K, deB64(fila.privada)).catch(()=>null);
+    if(pk){ await guardarLlaveLocal(pk, fila.publica, K); return true; }
+    if(!crearSiFalla) return false; }
+  if(verificar) await verificarClave(pass);   // sin llave previa, la contraseña escrita a mano se comprueba antes de usarla
+  await crearLlaveChat(pass, !!fila); return true;
+}
+async function llaveLocal(){
+  if(E2E.priv&&E2E.uid===S.uid) return true;
+  const x=e2eOk()?await idbLeer(S.uid).catch(()=>null):null; if(!x) return false;
+  Object.assign(E2E,{priv:x.priv, pub:x.pub, K:x.K, uid:S.uid, claves:{}}); return true;
+}
+// Al cambiar la contraseña: la misma llave queda cifrada con la nueva (no se pierden los mensajes)
+async function recifrarLlaveChat(nueva){
+  if(!e2eOk()) return; try{
+    const fila=await q(T('chat_llaves').select('*').eq('uid',S.uid).maybeSingle()); if(!fila) return;
+    let pk=null;
+    if(await llaveLocal()) pk=await crypto.subtle.decrypt({name:'AES-GCM', iv:deB64(fila.iv)}, E2E.K, deB64(fila.privada)).catch(()=>null);
+    if(!pk){ const ant=await pedirClave('Escribe tu contraseña anterior para que el chat cifrado siga abriéndose con la nueva. Si no la recuerdas, deja en blanco: se creará una llave nueva y no podrás leer los mensajes anteriores.');
+      if(ant) pk=await derivarK(ant, deB64(fila.sal), fila.iter).then(K=>crypto.subtle.decrypt({name:'AES-GCM', iv:deB64(fila.iv)}, K, deB64(fila.privada))).catch(()=>null);
+      if(!pk){ await crearLlaveChat(nueva, true); return; } }
+    const {K, fila:nf}=await cifrarPrivada(pk, nueva);
+    await q(T('chat_llaves').update(nf).eq('uid',S.uid)); await guardarLlaveLocal(pk, fila.publica, K);
+  }catch(e){ console.warn('llave del chat', e); } }
+function pedirClave(texto){ return new Promise(res=>{ const m=modal(`<h3>Chat cifrado</h3><p class="small muted">${esc(texto)}</p><form id="fPk"><label class="f"><span>Contraseña</span><input type="password" name="p" autocomplete="current-password"></label><button class="btn full">Continuar</button></form>`);
+  let listo=false; $('#fPk',m).addEventListener('submit',e=>{ e.preventDefault(); listo=true; const v=$('[name=p]',m).value; closeModal(); res(v); });
+  new MutationObserver((_,o)=>{ if(!document.body.contains(m)){ o.disconnect(); if(!listo) res(''); } }).observe(document.body,{childList:true}); }); }
+async function olvidarLlaveChat(){ const uid=S.uid; Object.assign(E2E,{priv:null, pub:null, K:null, uid:null, claves:{}, estado:null}); if(uid&&e2eOk()) await idbGuardar(uid, undefined).catch(()=>{}); }
+
+async function llaveCompartida(otraPub, version){
+  const pub=await crypto.subtle.importKey('raw', deB64(otraPub), {name:'ECDH', namedCurve:'P-256'}, false, []);
+  const bits=await crypto.subtle.deriveBits({name:'ECDH', public:pub}, E2E.priv, 256);
+  const hk=await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({name:'HKDF', hash:'SHA-256', salt:TXT.encode((S.cfg?.id||'')+'|'+version), info:TXT.encode('mi-edificio/chat/llave')}, hk, {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']);
+}
+async function cifrarPara(raw, x, version){ const k=await llaveCompartida(x.publica, version), iv=crypto.getRandomValues(new Uint8Array(12));
+  return {uid:x.uid, para_huella:x.huella, iv:aB64(iv), clave:aB64(await crypto.subtle.encrypt({name:'AES-GCM', iv}, k, raw))}; }
+async function cargarClavesSala(){
+  const rows=await q(T('chat_claves').select('*').eq('uid',S.uid));
+  for(const r of rows){ const c=E2E.claves[r.version]; if(c&&c.h===r.para_huella) continue;
+    try{ const k=await llaveCompartida(r.de_publica, r.version); const raw=u8(await crypto.subtle.decrypt({name:'AES-GCM', iv:deB64(r.iv)}, k, deB64(r.clave)));
+      E2E.claves[r.version]={raw, h:r.para_huella, key:await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt','decrypt'])}; }catch(e){ console.warn('llave del chat v'+r.version, e); } } }
+async function nuevaVersionChat(v, miembros){
+  const raw=crypto.getRandomValues(new Uint8Array(32)), cl=[]; for(const x of miembros) cl.push(await cifrarPara(raw, x, v));
+  try{ await q(sb.rpc('chat_nueva_version',{p_version:v, p_claves:cl})); }catch(e){ if(!/ya se renov/i.test(errMsg(e))) throw e; }
+}
+// Lo hace el navegador de cada participante: crea la primera llave, la renueva si alguien salió, y se la entrega a
+// quienes les falta (a la administración y la conserjería, solo alguien del comité)
+let e2eSync=null;
+function sincronizarChat(){ if(e2eSync) return e2eSync; e2eSync=(async()=>{ try{
+  let st=await q(sb.rpc('chat_estado')); E2E.estado=st; await cargarClavesSala();
+  const yo=st.miembros.find(x=>x.uid===S.uid), com=role()==='comite';
+  if(!yo?.publica||yo.publica!==E2E.pub) return st;
+  const elegibles=()=>st.miembros.filter(x=>x.publica&&(!x.requiere_comite||com||x.uid===S.uid));
+  if(st.version===0&&!yo.requiere_comite){ await nuevaVersionChat(1, elegibles()); }
+  else if(st.renovar&&E2E.claves[st.version]){ await nuevaVersionChat(st.version+1, elegibles()); }
+  else if(E2E.claves[st.version]){ const faltan=st.miembros.filter(x=>x.publica&&!x.tiene&&(!x.requiere_comite||com)); if(faltan.length){ const cl=[]; for(const x of faltan) cl.push(await cifrarPara(E2E.claves[st.version].raw, x, st.version)); await q(sb.rpc('chat_entregar',{p_version:st.version, p_claves:cl})).catch(e=>console.warn(e)); } return st; }
+  else return st;
+  st=await q(sb.rpc('chat_estado')); E2E.estado=st; await cargarClavesSala(); return st;
+}catch(e){ console.warn('chat cifrado', e); return E2E.estado; } finally{ e2eSync=null; } })(); return e2eSync; }
+const aadChat=(uid,v)=>TXT.encode((S.cfg?.id||'')+'|'+uid+'|'+v);
+async function cifrarMensaje(obj, v){ const iv=crypto.getRandomValues(new Uint8Array(12));
+  return {version:v, iv:aB64(iv), ct:aB64(await crypto.subtle.encrypt({name:'AES-GCM', iv, additionalData:aadChat(S.uid,v)}, E2E.claves[v].key, TXT.encode(JSON.stringify(obj))))}; }
+async function descifrarMensaje(m, uid=m.uid){ const c=E2E.claves[m.version]; if(!c) return {sinLlave:true};
+  try{ return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM', iv:deB64(m.iv), additionalData:aadChat(uid,m.version)}, c.key, deB64(m.ct)))); }catch(e){ return {error:true}; } }
+async function comprimirImagen(file){ return new Promise((res,rej)=>{ const img=new Image(); const url=URL.createObjectURL(file);
+  img.onload=()=>{ const max=1280; let w=img.width,h=img.height; if(w>max||h>max){ if(w>h){h=Math.round(h*max/w);w=max;} else {w=Math.round(w*max/h);h=max;} } const c=document.createElement('canvas'); c.width=w;c.height=h; c.getContext('2d').drawImage(img,0,0,w,h); c.toBlob(b=>{URL.revokeObjectURL(url); b?res(b):rej(new Error('No se pudo procesar la imagen'));},'image/jpeg',0.82); };
+  img.onerror=()=>rej(new Error('El archivo no es una imagen válida')); img.src=url; }); }
+// Foto cifrada: iv (12 bytes) + contenido cifrado; se sube como archivo binario sin tipo de imagen
+async function subirFotoCifrada(file, v){ const datos=await (await comprimirImagen(file)).arrayBuffer(), iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=u8(await crypto.subtle.encrypt({name:'AES-GCM', iv, additionalData:TXT.encode('foto|'+v)}, E2E.claves[v].key, datos));
+  const path=`${dirEdif()}chat/${todayStr()}/${rndSeguro()}.bin`; await q(sb.storage.from('fotos').upload(path, new Blob([iv, ct]), {contentType:'application/octet-stream'})); return path; }
+const FOTOS_CHAT=new Map();
+async function verFotoCifrada(path, v){ if(FOTOS_CHAT.has(path)) return FOTOS_CHAT.get(path); const p=(async()=>{ const url=await urlFirmada(path); const b=u8(await (await fetch(url)).arrayBuffer());
+  const datos=await crypto.subtle.decrypt({name:'AES-GCM', iv:b.slice(0,12), additionalData:TXT.encode('foto|'+v)}, E2E.claves[v].key, b.slice(12));
+  return URL.createObjectURL(new Blob([datos],{type:'image/jpeg'})); })().catch(e=>{ FOTOS_CHAT.delete(path); throw e; }); FOTOS_CHAT.set(path,p); return p; }
+function mostrarFotosCifradas(el){ $$('img[data-cif]:not([src])',el).forEach(img=>{ const v=Number(img.dataset.v); if(!E2E.claves[v]) return; verFotoCifrada(img.dataset.cif, v).then(u=>{ img.src=u; }).catch(()=>{ img.alt='No se pudo abrir la foto'; }); }); }
+
 VIEWS.chat=function(){
   const r=role(), com=r==='comite', c=S.cfg?.comunidad||{};
   if(!enChat(r)){ setMain(`<h1>Comunidad</h1><div class="empty">El chat de la comunidad es de los vecinos y el comité. ${r==='admin'?'La administración participa solo si el comité la invita.':''}</div>`); return; }
   const quienes=['los vecinos','el comité'].concat(c.admin_en_chat?['la administración']:[]).concat(c.conserjeria_en_chat?['la conserjería']:[]);
-  setMain(`<div class="row wrap" style="align-items:center;justify-content:space-between;gap:8px"><h1 style="margin:0">Comunidad</h1>${com?'<div class="row" style="gap:6px"><button class="btn sec sm" id="chQuien">⚙️ Quién participa</button><button class="btn sec sm" id="chRet">Retirados</button></div>':''}</div>
-    <p class="small muted" style="margin:6px 0 10px">Participan ${quienes.slice(0,-1).join(', ')} y ${quienes[quienes.length-1]}.${c.admin_en_chat?'':' La administración no ve este chat.'} Sé respetuoso: el comité puede retirar mensajes. No publiques datos de otras personas. Los mensajes se borran al año.</p>
-    <div class="chat" id="chList"><div class="empty">Cargando…</div></div>
+  setMain(`<div class="row wrap" style="align-items:center;justify-content:space-between;gap:8px"><h1 style="margin:0">Comunidad</h1><div class="row" style="gap:6px"><button class="btn sec sm" id="chPart">🔐 Participantes</button>${com?'<button class="btn sec sm" id="chQuien">⚙️ Quién participa</button><button class="btn sec sm" id="chRet">Retirados</button>':''}</div></div>
+    <p class="small muted" style="margin:6px 0 10px">🔒 Cifrado de extremo a extremo: solo lo leen quienes participan; ni el servidor ni los respaldos. Participan ${quienes.slice(0,-1).join(', ')} y ${quienes[quienes.length-1]}.${c.admin_en_chat?'':' La administración no ve este chat.'} Sé respetuoso: el comité puede retirar mensajes. Los mensajes se borran al año.</p>
+    <div id="chAviso"></div><div class="chat" id="chList"><div class="empty">Abriendo el chat cifrado…</div></div>
     <form class="chat-in" id="chForm"><div id="chResp" class="chat-resp" hidden></div><div class="row" style="gap:6px;align-items:flex-end"><label class="btn sec chat-foto" title="Adjuntar una foto" aria-label="Adjuntar una foto">📷<input type="file" accept="image/*" name="foto" hidden></label><textarea name="texto" rows="1" maxlength="2000" placeholder="Escribe a tus vecinos…" aria-label="Mensaje"></textarea><button class="btn" id="chSend">Enviar</button></div><div id="chFotoN" class="small muted"></div></form>`);
-  let msgs=[], resp=null, primera=true; const L=$('#chList'), F=$('#chForm'), ta=$('[name=texto]',F);
+  let msgs=[], resp=null, primera=true, puedeEscribir=false; const L=$('#chList'), F=$('#chForm'), ta=$('[name=texto]',F);
+  const aviso=h=>{ const el=$('#chAviso'); if(el) el.innerHTML=h; };
+  const bloquear=on=>{ puedeEscribir=!on; $$('textarea,button,input',F).forEach(x=>x.disabled=on); };
+  bloquear(true);   // hasta que el chat cifrado esté abierto
   const quien=m=>`${esc(m.autor||'Vecino')}${m.depto?' · '+esc(m.depto):''}${['comite','admin','conserje'].includes(m.rol)?' · '+esc(ROLES[m.rol]||m.rol):''}`;
+  const resumen=m=>m.oculto?'Mensaje retirado':m.p?.t?m.p.t:m.p?.img?'📷 Foto':'🔒';
   const draw=()=>{ if(!$('#chList')) return; const abajo=primera||L.scrollHeight-L.scrollTop-L.clientHeight<120; let prev='';
     L.innerHTML=msgs.map(m=>{ const d=ymdOf(new Date(m.ts)); const sep=d!==prev?`<div class="chat-dia">${esc(fmtDay(d))}</div>`:''; prev=d;
       if(m.sistema) return sep+`<div class="chat-sis">${esc(m.texto)} · ${horaDe(m.ts)}</div>`;
       const mio=m.uid===S.uid, ref=m.responde_a&&msgs.find(x=>x.id===m.responde_a);
+      const cuerpo=m.oculto?`<div class="chat-t"><i class="muted">${esc(m.oculto_motivo||'Mensaje retirado')}</i></div>`
+        :m.p?.sinLlave?`<div class="chat-t"><i class="muted">🔒 Escrito antes de que tuvieras la llave del chat</i></div>`
+        :m.p?.error?`<div class="chat-t"><i class="muted">⚠️ No se pudo descifrar este mensaje</i></div>`
+        :`${m.foto?`<img class="chat-img" data-cif="${esc(m.foto)}" data-v="${m.version}" alt="Foto">`:''}${m.p?.t?`<div class="chat-t">${linkify(esc(m.p.t))}</div>`:''}`;
       return sep+`<div class="chat-m ${mio?'mio':''}" data-m="${m.id}">${mio?'':`<div class="chat-a">${quien(m)}</div>`}
-        ${ref?`<div class="chat-ref">↪ ${esc(ref.oculto?'Mensaje retirado':((ref.autor||'')+': '+(ref.texto||'📷 Foto')).slice(0,120))}</div>`:''}
-        ${m.oculto?`<div class="chat-t"><i class="muted">${esc(m.oculto_motivo||'Mensaje retirado')}</i></div>`:`${m.foto?`<img class="chat-img" data-f="${esc(m.foto)}" data-img="${esc(m.foto)}" alt="Foto">`:''}${m.texto?`<div class="chat-t">${linkify(esc(m.texto))}</div>`:''}`}
+        ${ref?`<div class="chat-ref">↪ ${esc(((ref.autor||'')+': '+resumen(ref)).slice(0,120))}</div>`:''}${cuerpo}
         <div class="chat-h">${horaDe(m.ts)}${m.oculto?'':` · <a href="#" data-resp="${m.id}">Responder</a>`}${!m.oculto&&(mio||com)?` · <a href="#" data-ret="${m.id}">Retirar</a>`:''}</div></div>`; }).join('')||'<div class="empty">Aún no hay mensajes. ¡Saluda a tus vecinos!</div>';
-    if(abajo) L.scrollTop=L.scrollHeight; primera=false; if(msgs.length) chatVisto(msgs[msgs.length-1].ts); };
-  watch('chat_mensajes', ()=>q(T('chat_mensajes').select('*').order('ts',{ascending:false}).limit(300)).then(x=>x.reverse()), rows=>{ msgs=rows; draw(); });
-  const setResp=id=>{ resp=id||null; const el=$('#chResp'), m=msgs.find(x=>x.id===id); if(!m){ el.hidden=true; el.innerHTML=''; return; } el.hidden=false; el.innerHTML=`↪ Respondiendo a ${esc(m.autor)}: ${esc((m.texto||'📷 Foto').slice(0,80))} <a href="#" id="chRespX" aria-label="No responder">✕</a>`; ta.focus(); };
+    mostrarFotosCifradas(L); if(abajo) L.scrollTop=L.scrollHeight; primera=false; if(msgs.length) chatVisto(msgs[msgs.length-1].ts); };
+  const estadoLlave=st=>{ const yo=st?.miembros?.find(x=>x.uid===S.uid);
+    if(!st) return aviso('<div class="err">No se pudo abrir el chat cifrado. Revisa tu conexión.</div>'), bloquear(true);
+    if(E2E.claves[st.version]&&!st.renovar){ aviso(''); return bloquear(false); }
+    bloquear(true);
+    aviso(`<div class="note">⏳ ${yo?.requiere_comite?'Esperando que alguien del comité abra el chat para entregarte la llave.':st.version===0?'Preparando el chat cifrado…':'Esperando que un participante conectado te entregue la llave del chat. Pasa solo: basta con que alguien abra la app.'}</div>`); };
+  const cargar=async()=>{ const st=await sincronizarChat(); const rows=(await q(T('chat_mensajes').select('*').order('ts',{ascending:false}).limit(300))).reverse();
+    for(const m of rows) if(!m.sistema&&!m.oculto&&m.ct) m.p=await descifrarMensaje(m); return {rows, st}; };
+  const abrir=async()=>{
+    if(!e2eOk()){ aviso('<div class="err">Este navegador no permite el cifrado del chat. Usa uno actualizado (Chrome, Edge, Firefox o Safari).</div>'); L.innerHTML=''; return bloquear(true); }
+    if(S.session?.user?.clave_temporal){ aviso('<div class="note">🔑 La administración restableció tu contraseña. Para abrir el chat cifrado, <a href="#perfil">cámbiala en Mi cuenta</a> por una que solo tú conozcas.</div>'); L.innerHTML=''; return bloquear(true); }
+    if(E2E.preparando) await E2E.preparando;   // se está abriendo la llave con la contraseña con que se entró
+    if(!$('#chList')) return;
+    // si la llave de la cuenta cambió en otro equipo, la de este ya no sirve: se abre la nueva (misma contraseña) o se pide
+    if(await llaveLocal()){ const fila=await q(T('chat_llaves').select('*').eq('uid',S.uid).maybeSingle()).catch(()=>null);
+      if(fila&&fila.publica!==E2E.pub){ const pk=await crypto.subtle.decrypt({name:'AES-GCM', iv:deB64(fila.iv)}, E2E.K, deB64(fila.privada)).catch(()=>null);
+        if(pk) await guardarLlaveLocal(pk, fila.publica, E2E.K); else await olvidarLlaveChat(); } }
+    if(!await llaveLocal()){ bloquear(true); L.innerHTML='';
+      aviso(`<form id="fAbrir" class="card" style="padding:14px"><b>🔐 Abre el chat en este equipo</b><p class="small muted" style="margin:4px 0 8px">Tu llave del chat está guardada cifrada con tu contraseña. Escríbela para abrirla aquí.</p><div class="row" style="gap:6px"><input type="password" name="p" required autocomplete="current-password" placeholder="Tu contraseña" style="flex:1"><button class="btn">Abrir</button></div><div id="fAbrirErr"></div></form>`);
+      $('#fAbrir').addEventListener('submit',async e=>{ e.preventDefault(); const b=$('button',e.target), p=$('[name=p]',e.target).value; busy(b,true,'Abriendo…');
+        try{ if(await prepararLlaveChat(p,{crearSiFalla:false, verificar:true})) return abrir(); }catch(err){ busy(b,false); $('#fAbrirErr').innerHTML=`<div class="err" style="margin-top:8px">${esc(errMsg(err))}</div>`; return; }
+        busy(b,false); $('#fAbrirErr').innerHTML=`<div class="err" style="margin-top:8px">Esa contraseña no abre tu llave. Si es tu contraseña actual (la cambiaste con un enlace o la restablecieron), puedes <a href="#" id="chNueva">crear una llave nueva</a>: no podrás leer los mensajes anteriores y todos verán que tu llave cambió.</div>`;
+        $('#chNueva').addEventListener('click',async ev=>{ ev.preventDefault(); try{ await verificarClave(p); await crearLlaveChat(p, true); abrir(); }catch(err){ toast(errMsg(err)); } }); });
+      return; }
+    watch(['chat_mensajes','chat_claves','chat_llaves','usuarios','edificios'], cargar, ({rows,st})=>{ msgs=rows; estadoLlave(st); draw(); });
+  };
+  abrir();
+  const setResp=id=>{ resp=id||null; const el=$('#chResp'), m=msgs.find(x=>x.id===id); if(!m){ el.hidden=true; el.innerHTML=''; return; } el.hidden=false; el.innerHTML=`↪ Respondiendo a ${esc(m.autor)}: ${esc(resumen(m).slice(0,80))} <a href="#" id="chRespX" aria-label="No responder">✕</a>`; ta.focus(); };
   $('#chResp').addEventListener('click',e=>{ if(e.target.id==='chRespX'){ e.preventDefault(); setResp(null); } });
   ta.addEventListener('keydown',e=>{ if(e.key==='Enter'&&!e.shiftKey&&!matchMedia('(pointer: coarse)').matches){ e.preventDefault(); F.requestSubmit(); } });
   ta.addEventListener('input',()=>{ ta.style.height='auto'; ta.style.height=Math.min(140,ta.scrollHeight)+'px'; });
   $('[name=foto]',F).addEventListener('change',e=>{ $('#chFotoN').textContent=e.target.files[0]?'📷 '+e.target.files[0].name:''; });
-  F.addEventListener('submit',async e=>{ e.preventDefault(); const b=$('#chSend'), t=ta.value.trim(), f=$('[name=foto]',F).files[0]; if(!t&&!f) return; busy(b,true,'…');
-    try{ const foto=f?await uploadImage(f,'chat'):''; await q(T('chat_mensajes').insert({texto:t, foto, responde_a:resp})); ta.value=''; ta.style.height=''; $('[name=foto]',F).value=''; $('#chFotoN').textContent=''; setResp(null); primera=true; }
+  F.addEventListener('submit',async e=>{ e.preventDefault(); if(!puedeEscribir) return; const b=$('#chSend'), t=ta.value.trim(), f=$('[name=foto]',F).files[0]; if(!t&&!f) return; busy(b,true,'…');
+    try{ for(let i=0;;i++){ const st=await sincronizarChat(), v=st?.version; if(!v||!E2E.claves[v]) throw new Error('Aún no tienes la llave del chat');
+        const foto=f?await subirFotoCifrada(f, v):''; const msg=await cifrarMensaje(f?{t, img:1}:{t}, v);
+        try{ await q(T('chat_mensajes').insert({...msg, foto, responde_a:resp})); break; }catch(err){ if(i===0&&/llave nueva/.test(errMsg(err))) continue; throw err; } }
+      ta.value=''; ta.style.height=''; $('[name=foto]',F).value=''; $('#chFotoN').textContent=''; setResp(null); primera=true; }
     catch(err){ toast('Error: '+errMsg(err)); } busy(b,false); ta.focus(); });
-  L.addEventListener('click',async e=>{ const im=e.target.closest('[data-img]'); if(im) return viewImg(im.dataset.img);
+  L.addEventListener('click',async e=>{ const im=e.target.closest('img[data-cif][src]'); if(im) return modal(`<img src="${im.src}" style="width:100%;border-radius:10px"><div class="center" style="margin-top:10px"><button class="btn sec" data-close>Cerrar</button></div>`);
     const rp=e.target.closest('[data-resp]'); if(rp){ e.preventDefault(); return setResp(rp.dataset.resp); }
     const rt=e.target.closest('[data-ret]'); if(!rt) return; e.preventDefault(); const m=msgs.find(x=>x.id===rt.dataset.ret); if(!m) return;
     let motivo=''; if(m.uid!==S.uid){ motivo=await askText('Motivo para retirar el mensaje (lo verán todos)'); if(motivo===null) return; } else if(!confirm('¿Retirar tu mensaje? Quedará como "Mensaje retirado".')) return;
     try{ await q(T('chat_mensajes').update({oculto:true, oculto_motivo:motivo}).eq('id',m.id)); toast('Mensaje retirado'); }catch(err){ toast(errMsg(err)); } });
-  $('#chQuien')?.addEventListener('click',()=>{ const m=modal(`<h3>¿Quién participa del chat?</h3><p class="small muted">Los vecinos y el comité siempre participan. Lo que decidas se anuncia en el chat.</p><form id="fQ">
-      <label class="row" style="gap:8px;margin:10px 0;align-items:flex-start"><input type="checkbox" name="adm" ${c.admin_en_chat?'checked':''} style="margin-top:3px"><span><b>La administración</b><br><span class="small muted">Mientras esté invitada lee todo el chat, también los mensajes anteriores, y puede escribir.</span></span></label>
+  $('#chPart').addEventListener('click',async()=>{ const st=E2E.estado||await sincronizarChat(); const yo=st?.miembros?.find(x=>x.uid===S.uid);
+    modal(`<h3>🔐 Participantes del chat</h3><p class="small muted">Cada persona tiene una huella de su llave. Si quieres asegurarte de que nadie se hizo pasar por otra, compárala en persona con la que esa persona ve en su teléfono.</p>
+      ${yo?.huella?`<div class="card" style="padding:10px;margin-bottom:10px"><b>Tu huella</b><div style="font-family:ui-monospace,monospace;font-size:16px;letter-spacing:1px">${esc(huellaTxt(yo.huella))}</div></div>`:''}
+      <div class="list">${(st?.miembros||[]).map(x=>`<div class="item static"><div class="hd"><b>${esc(x.nombre)}${x.depto?' · '+esc(x.depto):''}${['comite','admin','conserje'].includes(x.rol)?' · '+esc(ROLES[x.rol]||x.rol):''}</b><span class="small">${x.tiene?'🔒 con llave':x.publica?(x.requiere_comite?'⏳ espera que el comité le entregue la llave':'⏳ espera la llave'):'aún no abre la app'}</span></div>${x.huella?`<div class="small muted" style="font-family:ui-monospace,monospace">${esc(huellaTxt(x.huella))}</div>`:''}</div>`).join('')}</div>`); });
+  $('#chQuien')?.addEventListener('click',()=>{ const m=modal(`<h3>¿Quién participa del chat?</h3><p class="small muted">Los vecinos y el comité siempre participan. Lo que decidas se anuncia en el chat. Si sacas a alguien, la llave del chat se renueva y ya no puede leer lo que se escriba después.</p><form id="fQ">
+      <label class="row" style="gap:8px;margin:10px 0;align-items:flex-start"><input type="checkbox" name="adm" ${c.admin_en_chat?'checked':''} style="margin-top:3px"><span><b>La administración</b><br><span class="small muted">Recibe la llave cuando alguien del comité abra el chat, y lee lo escrito con la llave vigente (también lo anterior a su entrada desde la última renovación).</span></span></label>
       <label class="row" style="gap:8px;margin:10px 0;align-items:flex-start"><input type="checkbox" name="con" ${c.conserjeria_en_chat?'checked':''} style="margin-top:3px"><span><b>La conserjería</b></span></label><button class="btn full">Guardar</button></form>`);
-    $('#fQ',m).addEventListener('submit',async e=>{ e.preventDefault(); const d=formData(e.target); try{ await q(sb.rpc('configurar_chat',{p_admin:!!d.adm, p_conserjeria:!!d.con})); closeModal(); toast('Guardado y anunciado en el chat'); }catch(err){ toast(errMsg(err)); } }); });
-  $('#chRet')?.addEventListener('click',async()=>{ try{ const rs=await q(T('chat_retirados').select('*').order('ts',{ascending:false}).limit(100)); const ms=rs.length?await q(T('chat_mensajes').select('id,autor,depto,ts,oculto_motivo').in('id',rs.map(x=>x.mensaje_id))):[];
-    modal(`<h3>Mensajes retirados</h3><p class="small muted">Solo el comité ve lo que decían, por si hay que revisar un abuso. Se borran junto con el chat.</p><div class="list">${rs.map(x=>{ const o=ms.find(y=>y.id===x.mensaje_id)||{}; return `<div class="item static"><div class="hd"><b>${esc(o.autor||'')}${o.depto?' · '+esc(o.depto):''}</b><span class="small muted">${o.ts?fmtDate(o.ts):''}</span></div><div class="meta">${esc(o.oculto_motivo||'')}</div>${x.texto?`<div style="white-space:pre-wrap">${esc(x.texto)}</div>`:''}${x.foto?`<img data-f="${esc(x.foto)}" style="max-width:200px;border-radius:8px">`:''}</div>`; }).join('')||'<div class="empty">Ninguno</div>'}</div>`); }catch(err){ toast(errMsg(err)); } });
+    $('#fQ',m).addEventListener('submit',async e=>{ e.preventDefault(); const d=formData(e.target); try{ await q(sb.rpc('configurar_chat',{p_admin:!!d.adm, p_conserjeria:!!d.con})); closeModal(); toast('Guardado y anunciado en el chat'); sincronizarChat(); }catch(err){ toast(errMsg(err)); } }); });
+  $('#chRet')?.addEventListener('click',async()=>{ try{ const rs=await q(T('chat_retirados').select('*').order('ts',{ascending:false}).limit(100)); const ms=rs.length?await q(T('chat_mensajes').select('id,uid,autor,depto,ts,oculto_motivo').in('id',rs.map(x=>x.mensaje_id))):[];
+    const items=[]; for(const x of rs){ const o=ms.find(y=>y.id===x.mensaje_id)||{}; const p=x.ct?await descifrarMensaje(x, o.uid):{t:x.texto};
+      items.push(`<div class="item static"><div class="hd"><b>${esc(o.autor||'')}${o.depto?' · '+esc(o.depto):''}</b><span class="small muted">${o.ts?fmtDate(o.ts):''}</span></div><div class="meta">${esc(o.oculto_motivo||'')}</div>${p.sinLlave||p.error?'<i class="muted">🔒 No se puede descifrar</i>':p.t?`<div style="white-space:pre-wrap">${esc(p.t)}</div>`:''}${x.foto&&x.version?`<img data-cif="${esc(x.foto)}" data-v="${x.version}" style="max-width:200px;border-radius:8px">`:''}</div>`); }
+    const m=modal(`<h3>Mensajes retirados</h3><p class="small muted">Solo el comité ve lo que decían, por si hay que revisar un abuso. Se borran junto con el chat.</p><div class="list">${items.join('')||'<div class="empty">Ninguno</div>'}</div>`); mostrarFotosCifradas(m); }catch(err){ toast(errMsg(err)); } });
 };
+// Comprueba la contraseña de la sesión antes de crear una llave nueva a mano
+async function verificarClave(p){ if(CFG.LOCAL){ const r=await sb.local.confirmar(p); if(r.error&&/c[oó]digo/i.test(errMsg(r.error))){ const c=await askText('Código de tu app de autenticación'); if(c===null) throw new Error('Cancelado'); await q(sb.local.confirmar(p, c.trim())); } else if(r.error) throw new Error('La contraseña no es correcta'); return; } const r=await sb.auth.signInWithPassword({email:S.session?.user?.email||S.me?.email, password:p}); if(r.error) throw new Error('La contraseña no es correcta'); }
 
 // Avisos entre vecinos: la comunidad no participa en los acuerdos ni en los pagos
 const MERCADO_TIPOS={venta:['Venta','in'],regalo:['Regalo','ok'],busco:['Busco','wa'],servicio:['Servicio','mu'],prestamo:['Préstamo','ok']};
