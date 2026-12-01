@@ -501,7 +501,7 @@ create table if not exists public.pagos (
   periodo     text,
   convenio_id uuid references public.convenios(id),
   monto       numeric(14,2) not null check (monto > 0),
-  fecha       date not null default current_date,
+  fecha       date not null default ((now() at time zone 'America/Santiago')::date),
   medio       text not null default 'transferencia',  -- transferencia|efectivo|cheque|otro
   referencia  text default '',
   nota        text default '',
@@ -518,7 +518,7 @@ create table if not exists public.caja_movimientos (
   id          uuid primary key default gen_random_uuid(),
   edificio_id uuid references public.edificios(id) on delete cascade,
   tipo        text not null check (tipo in ('ingreso','egreso')),
-  fecha       date not null default current_date,
+  fecha       date not null default ((now() at time zone 'America/Santiago')::date),
   categoria   text not null default '',
   descripcion text default '',
   monto       numeric(14,2) not null check (monto > 0),
@@ -574,7 +574,7 @@ create table if not exists public.fondo_movimientos (
   edificio_id uuid references public.edificios(id) on delete cascade,
   fondo_id    uuid not null references public.fondos(id) on delete cascade,
   tipo        text not null check (tipo in ('aporte','uso','ajuste')),
-  fecha       date not null default current_date,
+  fecha       date not null default ((now() at time zone 'America/Santiago')::date),
   monto       numeric(14,2) not null,               -- positivo; un ajuste puede ser negativo
   descripcion text default '',
   periodo     text,                                 -- aportes automáticos: el período de gastos comunes que los cobró
@@ -798,7 +798,7 @@ create table if not exists public.condiciones_especiales (
   detalle     text not null default '',
   consentimiento_id uuid references public.consentimientos(id),
   consentimiento_papel text,                 -- si lo registró la administración con un consentimiento firmado en papel
-  desde       date not null default current_date,
+  desde       date not null default ((now() at time zone 'America/Santiago')::date),
   hasta       date,
   registrado_por uuid default auth.uid(),
   ts          timestamptz default now(),
@@ -870,7 +870,7 @@ create table if not exists public.registro_personas (
   estado      text not null default 'vigente' check (estado in ('pendiente','vigente','rechazado')),
   motivo      text,
   baja_solicitada boolean not null default false,
-  desde       date not null default current_date,
+  desde       date not null default ((now() at time zone 'America/Santiago')::date),
   hasta       date,                         -- fin de la relación (venta, término de arriendo): el historial queda
   creado_por  uuid default auth.uid(),
   ts          timestamptz default now()
@@ -1344,7 +1344,7 @@ create table if not exists public.certificados (
   edificio_id uuid references public.edificios(id) on delete cascade,
   folio       int not null,
   depto       text not null,
-  fecha       date not null default current_date,
+  fecha       date not null default ((now() at time zone 'America/Santiago')::date),
   deuda       numeric(14,2) not null default 0,
   detalle     jsonb not null default '{}'::jsonb,
   motivo      text default '',
@@ -1879,7 +1879,7 @@ begin
   if not found or g.vence is null or not g.publicado or g.monto <= 0 then return 0; end if;
   tope := p_hasta;
   if g.convenio_id is not null then
-    tope := coalesce((select least(p_hasta, c.ts::date) from public.convenios c where c.id = g.convenio_id and c.estado in ('propuesto','vigente','cumplido')), p_hasta);
+    tope := coalesce((select least(p_hasta, (c.ts at time zone 'America/Santiago')::date) from public.convenios c where c.id = g.convenio_id and c.estado in ('propuesto','vigente','cumplido')), p_hasta);
   end if;
   d := greatest(g.vence, coalesce(desde, g.vence)); cap := g.monto;
   for p in select fecha, monto from public.pagos
@@ -4967,6 +4967,14 @@ begin
     execute format('create policy %I on public.%I for %s to authenticated using (%s(%s))', nombre, tbl, cmd, pre, usando);
   end if;
 end $$;
+
+-- Fechas por defecto según el día en Chile (no el del servidor, que suele estar en UTC: de noche ya sería mañana)
+alter table public.pagos                  alter column fecha set default ((now() at time zone 'America/Santiago')::date);
+alter table public.caja_movimientos       alter column fecha set default ((now() at time zone 'America/Santiago')::date);
+alter table public.fondo_movimientos      alter column fecha set default ((now() at time zone 'America/Santiago')::date);
+alter table public.condiciones_especiales alter column desde set default ((now() at time zone 'America/Santiago')::date);
+alter table public.registro_personas      alter column desde set default ((now() at time zone 'America/Santiago')::date);
+alter table public.certificados           alter column fecha set default ((now() at time zone 'America/Santiago')::date);
 
 -- edificios: cada cuenta lee el suyo (aunque esté pendiente); su admin lo edita.
 -- Se crean solo con crear_edificio().

@@ -1,7 +1,8 @@
 # Cambios
 
-## Sin publicar
+## 0.5.1 — 2026-12-01
 
+- **Fechas según el día en Chile**: un convenio propuesto o un pago registrado entre las 21:00 y la medianoche quedaba con la fecha del día siguiente (la del servidor, en UTC), y el convenio cobraba un día más de interés.
 - **Computador compartido con conserjería**: el instalador pregunta "¿Vas a instalarlo en un PC que usan o usarán los conserjes?". Si la respuesta es sí, muestra las recomendaciones (instalar desde la cuenta de Windows de la administración, una cuenta estándar para conserjería, una cuenta de la app por conserje, verificación en dos pasos, BitLocker) y ofrece el **modo servicio**: Mi Edificio arranca al encender el computador, sin que nadie inicie sesión, con la cuenta de pocos privilegios "Servicio local", y sus datos pasan a `C:\ProgramData\MiEdificio`, que las cuentas de conserjería no pueden abrir. Los datos de una instalación anterior se traspasan, el respaldo en la nube sigue funcionando y queda un acceso en el escritorio de todos los usuarios. La tarjeta de Seguridad indica si está activo.
 
 ## 0.5.0 — 2026-11-30
