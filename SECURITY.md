@@ -28,6 +28,7 @@ No abras un issue público. Usa **Security → Report a vulnerability** en GitHu
 
 ## Limitaciones conocidas
 
+- **Computador compartido con conserjería**: usa el modo servicio del instalador y una cuenta de Windows estándar para conserjería. Sin él, quien use la misma cuenta de Windows donde funciona Mi Edificio puede abrir sus datos directamente, sin pasar por los permisos de la app.
 - **El computador del edificio es el punto único.** La base de datos, las fotos y los documentos no están cifrados por la app: quien acceda a ese equipo con la sesión de Windows abierta, o se lleve un disco sin cifrar, puede leerlos. Cifra el disco (BitLocker o cifrado de dispositivo): Administración → Edificio → Seguridad indica si lo está y cómo activarlo. Con la sesión de Windows abierta, también se puede abrir la llave de la configuración.
 - **Sin el túnel, solo se usa en el computador del edificio.** Es a propósito (nada sin cifrar por la red). Si internet se cae, los demás equipos no pueden entrar hasta que vuelva.
 - **La verificación en dos pasos es voluntaria** y no hay verificación de correo. Una cuenta nueva no accede a nada hasta que la administración la aprueba, pero cualquiera que conozca la dirección puede crear cuentas y solicitudes.

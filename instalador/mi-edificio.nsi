@@ -3,6 +3,8 @@
 ;  Instala para el usuario actual, sin pedir permisos de administrador:
 ;    programa → %LOCALAPPDATA%\Programs\Mi Edificio     (incluye Node.js: no hay que instalar nada más)
 ;    datos    → %LOCALAPPDATA%\MiEdificio\datos         (no se tocan al actualizar ni al desinstalar)
+;  Modo servicio (si el computador lo usa conserjería): servicio.ps1, con permiso de administrador, hace que
+;  arranque con Windows como "Servicio local" y lleva los datos a %ProgramData%\MiEdificio (carpeta protegida).
 ; =====================================================================
 Unicode true
 SetCompressor /SOLID lzma
@@ -39,6 +41,11 @@ VIAddVersionKey "LegalCopyright" "Licencia MIT"
 !define GUIA_NUBE "https://github.com/Ctuna89/mi-edificio#instalaci%C3%B3n-alternativa-supabase"
 Var RadioLocal
 Var RadioNube
+Var RadioConsSi
+Var RadioConsNo
+Var EsConserjeria
+Var ChkServicio
+Var Servicio
 
 !define MUI_ABORTWARNING
 !define MUI_ICON "${ETAPA}\icono.ico"
@@ -56,6 +63,8 @@ Var RadioNube
 
 !insertmacro MUI_PAGE_WELCOME
 Page custom PaginaDonde PaginaDondeSalir
+Page custom PaginaConserjeria PaginaConserjeriaSalir
+Page custom PaginaRecomendaciones PaginaRecomendacionesSalir
 !insertmacro MUI_PAGE_LICENSE "${ETAPA}\LICENSE.txt"
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
@@ -95,6 +104,76 @@ Function PaginaDondeSalir
   ${EndIf}
 FunctionEnd
 
+; ¿Lo usan los conserjes? Si es así, se muestran recomendaciones y se ofrece el modo servicio
+Function PaginaConserjeria
+  ${If} ${FileExists} "$INSTDIR\servicio.json"
+    StrCpy $Servicio 1   ; ya está en modo servicio: una actualización lo mantiene
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "¿Quién usará este computador?" "Así te recomendamos cómo dejarlo protegido."
+  nsDialogs::Create 1018
+  Pop $0
+  ${NSD_CreateLabel} 0 0 100% 20u "¿Vas a instalarlo en un PC que usan o usarán los conserjes?"
+  Pop $0
+  ${NSD_CreateRadioButton} 0 24u 100% 12u "Sí, lo usan o lo usarán los conserjes"
+  Pop $RadioConsSi
+  ${NSD_AddStyle} $RadioConsSi ${WS_GROUP}
+  ${NSD_CreateRadioButton} 0 40u 100% 12u "No, solo lo usa la administración"
+  Pop $RadioConsNo
+  ${NSD_CreateLabel} 0 62u 100% 40u "Dentro de la app, cada conserje ve solo lo de conserjería. Pero en el computador donde funciona Mi Edificio también se guardan los datos del edificio: si lo comparten, conviene protegerlos además desde Windows."
+  Pop $0
+  ${NSD_Check} $RadioConsNo
+  nsDialogs::Show
+FunctionEnd
+Function PaginaConserjeriaSalir
+  ${NSD_GetState} $RadioConsSi $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $EsConserjeria 1
+  ${Else}
+    StrCpy $EsConserjeria 0
+    StrCpy $Servicio 0
+  ${EndIf}
+FunctionEnd
+
+Function PaginaRecomendaciones
+  ${If} $EsConserjeria != 1
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "Recomendaciones para un computador de conserjería" "Para que los conserjes lo usen sin acceder a los datos del edificio."
+  nsDialogs::Create 1018
+  Pop $0
+  ${NSD_CreateLabel} 0 0 100% 84u "1. Haz esta instalación desde la cuenta de Windows de la administración (con contraseña), no desde la de conserjería.$\r$\n2. Crea una cuenta de Windows $\"Conserjería$\" de tipo estándar, sin permisos de administrador (Configuración → Cuentas → Otros usuarios).$\r$\n3. Cada conserje entra a la app con su propia cuenta y cierra sesión al terminar el turno. No dejes abierta la sesión de la administración en ese navegador.$\r$\n4. Activa la verificación en dos pasos en las cuentas de administración y del comité.$\r$\n5. Cifra el disco (BitLocker) y usa bloqueo de pantalla."
+  Pop $0
+  ${NSD_CreateCheckbox} 0 90u 100% 12u "Instalar como servicio de Windows (recomendado)"
+  Pop $ChkServicio
+  ${NSD_Check} $ChkServicio
+  ${NSD_CreateLabel} 12u 104u 96% 36u "Mi Edificio arrancará al encender el computador, sin que nadie inicie sesión, y sus datos quedarán en una carpeta que la cuenta de conserjería no puede abrir. Windows pedirá permiso de administrador. Si ya usabas Mi Edificio en esta cuenta, sus datos se traspasan."
+  Pop $0
+  nsDialogs::Show
+FunctionEnd
+Function PaginaRecomendacionesSalir
+  ${NSD_GetState} $ChkServicio $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $Servicio 1
+  ${Else}
+    StrCpy $Servicio 0
+  ${EndIf}
+FunctionEnd
+
+; Ejecuta servicio.ps1 con permiso de administrador (Windows lo pide) y espera; devuelve "ok" o el error en $0
+!macro ModoServicio ACCION
+  Delete "$INSTDIR\servicio-resultado.txt"
+  ReadEnvStr $1 USERNAME
+  ReadEnvStr $2 USERDOMAIN
+  ExecShellWait "runas" "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\servicio.ps1" -Accion ${ACCION} -Programa "$INSTDIR" -DatosUsuario "$LOCALAPPDATA\MiEdificio\datos" -LlaveUsuario "$APPDATA\MiEdificio" -Perfil "$PROFILE" -Usuario "$2\$1"' SW_HIDE
+  StrCpy $0 "Windows no dio el permiso de administrador o el script no terminó."
+  ${If} ${FileExists} "$INSTDIR\servicio-resultado.txt"
+    FileOpen $3 "$INSTDIR\servicio-resultado.txt" r
+    FileRead $3 $0
+    FileClose $3
+  ${EndIf}
+!macroend
+
 ; Detiene el servidor si está corriendo (para actualizar o desinstalar sin archivos en uso)
 !macro DetenerServidor
   ${If} ${FileExists} "$INSTDIR\node.exe"
@@ -128,13 +207,29 @@ Section "${NOMBRE} (requerido)" SecPrincipal
   CreateShortcut "$SMPROGRAMS\${NOMBRE}\Abrir ${NOMBRE}.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\abrir.vbs"' "$INSTDIR\icono.ico"
   CreateShortcut "$SMPROGRAMS\${NOMBRE}\Detener ${NOMBRE}.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\detener.vbs"' "$INSTDIR\icono.ico"
   CreateShortcut "$SMPROGRAMS\${NOMBRE}\Desinstalar ${NOMBRE}.lnk" "$INSTDIR\desinstalar.exe"
+  ; modo servicio pedido ahora (no en una actualización, que ya lo trae)
+  ${If} $Servicio == 1
+  ${AndIfNot} ${FileExists} "$INSTDIR\servicio.json"
+    DetailPrint "Activando el modo servicio (Windows pedirá permiso de administrador)…"
+    !insertmacro ModoServicio instalar
+    ${If} ${FileExists} "$INSTDIR\servicio.json"
+      Delete "$SMSTARTUP\${NOMBRE}.lnk"
+      DetailPrint "$0"
+    ${Else}
+      StrCpy $Servicio 0
+      MessageBox MB_ICONEXCLAMATION "No se pudo activar el modo servicio:$\r$\n$0$\r$\n$\r$\nMi Edificio quedó instalado de la forma habitual (arranca al iniciar sesión en esta cuenta). Puedes volver a ejecutar el instalador para intentarlo de nuevo."
+    ${EndIf}
+  ${EndIf}
   ; instalación silenciosa (actualización con un clic): no hay página final, así que se inicia aquí
   IfSilent 0 +2
   Exec '"$SYSDIR\wscript.exe" "$INSTDIR\iniciar.vbs"'
 SectionEnd
 
 Section "Iniciar junto con Windows" SecInicio
-  CreateShortcut "$SMSTARTUP\${NOMBRE}.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\iniciar.vbs"' "$INSTDIR\icono.ico"
+  ; en modo servicio lo inicia la tarea programada, no la sesión de esta cuenta
+  ${IfNot} ${FileExists} "$INSTDIR\servicio.json"
+    CreateShortcut "$SMSTARTUP\${NOMBRE}.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\iniciar.vbs"' "$INSTDIR\icono.ico"
+  ${EndIf}
 SectionEnd
 
 Section "Acceso directo en el escritorio" SecEscritorio
@@ -149,6 +244,9 @@ SectionEnd
 
 Section "Uninstall"
   !insertmacro DetenerServidor
+  ${If} ${FileExists} "$INSTDIR\servicio.json"
+    !insertmacro ModoServicio quitar
+  ${EndIf}
   Delete "$SMSTARTUP\${NOMBRE}.lnk"
   Delete "$DESKTOP\${NOMBRE}.lnk"
   RMDir /r "$SMPROGRAMS\${NOMBRE}"
@@ -174,10 +272,12 @@ Section "Uninstall"
   Delete "$INSTDIR\instalado.txt"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\LEEME.txt"
+  Delete "$INSTDIR\servicio.ps1"
+  Delete "$INSTDIR\servicio-resultado.txt"
   Delete "$INSTDIR\desinstalar.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${CLAVE_DESINST}"
   DeleteRegKey HKCU "Software\MiEdificio"
   IfSilent +2
-  MessageBox MB_ICONINFORMATION "${NOMBRE} se desinstaló.$\r$\n$\r$\nLos datos de tu edificio se conservan en:$\r$\n$LOCALAPPDATA\MiEdificio\datos$\r$\n$\r$\nBorra esa carpeta solo si ya no los necesitas."
+  MessageBox MB_ICONINFORMATION "${NOMBRE} se desinstaló.$\r$\n$\r$\nLos datos de tu edificio se conservan en:$\r$\n$LOCALAPPDATA\MiEdificio\datos$\r$\n(o, si estaba en modo servicio, en C:\ProgramData\MiEdificio)$\r$\n$\r$\nBorra esa carpeta solo si ya no los necesitas."
 SectionEnd
