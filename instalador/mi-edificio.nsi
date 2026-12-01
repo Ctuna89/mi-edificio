@@ -38,7 +38,7 @@ VIAddVersionKey "LegalCopyright" "Licencia MIT"
 !include "nsDialogs.nsh"
 !include "WinMessages.nsh"
 
-!define GUIA_NUBE "https://github.com/Ctuna89/mi-edificio#instalaci%C3%B3n-alternativa-supabase"
+!define GUIA_NUBE "https://github.com/jlfernandezo/mi-edificio#instalaci%C3%B3n-alternativa-supabase"
 Var RadioLocal
 Var RadioNube
 Var RadioConsSi
@@ -59,7 +59,7 @@ Var Servicio
 !define MUI_FINISHPAGE_RUN_PARAMETERS "$\"$INSTDIR\abrir.vbs$\""
 !define MUI_FINISHPAGE_RUN_TEXT "Abrir ${NOMBRE} ahora"
 !define MUI_FINISHPAGE_LINK "Documentación y código fuente"
-!define MUI_FINISHPAGE_LINK_LOCATION "https://github.com/Ctuna89/mi-edificio"
+!define MUI_FINISHPAGE_LINK_LOCATION "https://github.com/jlfernandezo/mi-edificio"
 
 !insertmacro MUI_PAGE_WELCOME
 Page custom PaginaDonde PaginaDondeSalir
@@ -200,7 +200,7 @@ Section "${NOMBRE} (requerido)" SecPrincipal
   WriteRegStr HKCU "${CLAVE_DESINST}" "Publisher" "Mi Edificio (código abierto)"
   WriteRegStr HKCU "${CLAVE_DESINST}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${CLAVE_DESINST}" "UninstallString" '"$INSTDIR\desinstalar.exe"'
-  WriteRegStr HKCU "${CLAVE_DESINST}" "URLInfoAbout" "https://github.com/Ctuna89/mi-edificio"
+  WriteRegStr HKCU "${CLAVE_DESINST}" "URLInfoAbout" "https://github.com/jlfernandezo/mi-edificio"
   WriteRegDWORD HKCU "${CLAVE_DESINST}" "NoModify" 1
   WriteRegDWORD HKCU "${CLAVE_DESINST}" "NoRepair" 1
   CreateDirectory "$SMPROGRAMS\${NOMBRE}"

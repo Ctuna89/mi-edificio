@@ -25,4 +25,4 @@ Para usar otro puerto, crea en esa carpeta de datos un archivo puerto.txt con el
 Incluye Node.js (licencia MIT) y cloudflared de Cloudflare (licencia Apache 2.0).
 
 Documentación, respaldo en la nube y acceso desde internet:
-  https://github.com/Ctuna89/mi-edificio
+  https://github.com/jlfernandezo/mi-edificio

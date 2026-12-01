@@ -90,7 +90,7 @@ const db = await PGlite.create({ dataDir: DIR.db, ...opcionesDb });
 // ---------------------------------------------------------------------
 const leer = f => { try { return fs.readFileSync(f, 'utf8').trim(); } catch { return ''; } };
 const VERSION_APP = process.env.MI_EDIFICIO_VERSION || leer(path.join(RAIZ, 'VERSION')) || leer(path.join(RAIZ, 'instalado.txt')) || '0.0.0';
-const REPO = process.env.MI_EDIFICIO_REPO || 'Ctuna89/mi-edificio';
+const REPO = process.env.MI_EDIFICIO_REPO || 'jlfernandezo/mi-edificio';
 const cmpVersion = (a, b) => { const x = String(a).split('.').map(n => parseInt(n, 10) || 0), y = String(b).split('.').map(n => parseInt(n, 10) || 0); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0) ? -1 : 1; return 0; };
 const tablaExiste = async t => (await db.query(`select to_regclass($1) is not null as ok`, [t])).rows[0].ok;
 const versionDb = await tablaExiste('sistema.instalacion') ? ((await db.query(`select version from sistema.instalacion where id = 1`)).rows[0]?.version || null) : null;

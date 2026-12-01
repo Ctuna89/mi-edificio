@@ -1,5 +1,9 @@
 # Cambios
 
+## 0.5.2 — 2026-12-01
+
+- **Nueva dirección del proyecto**: https://github.com/jlfernandezo/mi-edificio. La app busca las versiones nuevas y descarga los instaladores desde ahí, y los enlaces del instalador y la documentación apuntan a ella. **Quien tenga la 0.5.1 o una anterior debe instalar esta versión a mano una vez** (descargándola desde Releases); después, la actualización con un clic vuelve a funcionar.
+
 ## 0.5.1 — 2026-12-01
 
 - **Fechas según el día en Chile**: un convenio propuesto o un pago registrado entre las 21:00 y la medianoche quedaba con la fecha del día siguiente (la del servidor, en UTC), y el convenio cobraba un día más de interés.
