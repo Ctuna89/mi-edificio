@@ -1,5 +1,9 @@
 # Cambios
 
+## Sin publicar
+
+- Servidor local: al guardar varias filas de una vez en que no todas traen los mismos campos, lo que falta en una fila toma el valor por defecto de la columna (antes quedaba vacío y la base de datos podía rechazar la fila).
+
 ## 0.5.2 — 2026-12-01
 
 - **Nueva dirección del proyecto**: https://github.com/jlfernandezo/mi-edificio. La app busca las versiones nuevas y descarga los instaladores desde ahí, y los enlaces del instalador y la documentación apuntan a ella. **Quien tenga la 0.5.1 o una anterior debe instalar esta versión a mano una vez** (descargándola desde Releases); después, la actualización con un clic vuelve a funcionar.
