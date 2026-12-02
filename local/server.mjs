@@ -334,7 +334,100 @@ function frenar(clave) { const x = intentos.get(clave); if (x && x.n >= 8 && x.h
 function anotar(clave, ok) { if (ok) return intentos.delete(clave); const x = intentos.get(clave) || { n: 0 }; x.n++; x.hasta = Date.now() + 5 * 60000; intentos.set(clave, x); }
 setInterval(() => { const a = Date.now(); for (const [k, v] of intentos) if (v.hasta < a) intentos.delete(k); }, 600000).unref();
 
+const CORREO_RX = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const INVITACION_DIAS = 7;
+const ROLES_INVITABLES = ['residente', 'propietario', 'conserje', 'comite'];
+const SIN_CLAVE = 'invitacion';   // sin ':': no coincide con ninguna contraseña hasta que la persona elija la suya
+// Dirección de la app para el enlace: la del acceso desde internet si está activo; si no, la que usa la administración
+function baseApp(req, sugerida) {
+  const t = estadoTunel(); const fija = t.direccionFija || t.direccion;
+  if (fija) return fija.replace(/\/?$/, '/');
+  try { const u = new URL(String(sugerida || req.headers.origin || '')); if (hostPermitido(u.host)) return u.origin + u.pathname.replace(/[^/]*$/, ''); } catch {}
+  return `http://localhost:${PUERTO}/`;
+}
+async function invitacionDe(token) {
+  if (typeof token !== 'string' || token.length < 20 || token.length > 100) return null;
+  const r = await db.query(`select a.id, a.email, u.nombre, u.depto, e.nombre as edificio from auth.users a join public.usuarios u on u.id = a.id join public.edificios e on e.id = u.edificio_id
+    where a.invitacion = $1 and a.invitacion_expira > now()`, [sha(token)]);
+  return r.rows[0] || null;
+}
+// El trabajador de correos cambia el marcador por el enlace vigente al enviar (si se reenvió, el antiguo ya no sirve)
+async function ponerEnlaces(texto) {
+  const m = [...texto.matchAll(/\[\[ACTIVAR:([0-9a-f-]{36})\]\]/g)]; if (!m.length) return texto;
+  for (const [marca, uid] of m) {
+    const r = (await db.query(`select invitacion_enlace, invitacion_expira > now() as vigente from auth.users where id = $1`, [uid])).rows[0];
+    let enlace = '(este enlace ya no está vigente: si aún no eliges tu contraseña, pide otra invitación a la administración)';
+    if (r?.invitacion_enlace && r.vigente) try { enlace = descifrarT(r.invitacion_enlace).toString('utf8'); } catch {}
+    texto = texto.split(marca).join(enlace);
+  }
+  return texto;
+}
+
 const AUTH = {
+  // La administración crea la cuenta de un residente (o del comité o conserjería) y le llega un correo para activarla
+  async invitar(req, res, b, ses) {
+    if (!ses) throw new Fallo('Debes iniciar sesión', 401);
+    const yo = (await como(ses.user.id, tx => tx.query(`select public.es_admin() as admin, public.mi_edificio() as ed`))).rows[0];
+    if (!yo?.admin) throw new Fallo('Solo la administración puede invitar', 403);
+    const email = String(b.email || '').trim().toLowerCase();
+    if (!CORREO_RX.test(email) || email.length > 200) throw new Fallo('El correo no es válido');
+    frenar('inv|' + ses.user.id); anotar('inv|' + ses.user.id, false);   // a lo más 8 por cada 5 minutos… salvo que salgan bien
+    const ya = (await db.query(`select a.id, a.invitacion is not null as pendiente, u.edificio_id from auth.users a left join public.usuarios u on u.id = a.id where a.email = $1`, [email])).rows[0];
+    let uid, reenviada = false;
+    if (ya) {
+      if (!ya.pendiente || ya.edificio_id !== yo.ed) throw new Fallo('Ese correo ya tiene una cuenta en Mi Edificio. Si es de este edificio, búscala en Usuarios.');
+      uid = ya.id; reenviada = true;
+    } else {
+      const nombre = String(b.nombre || '').trim().slice(0, 120), depto = String(b.depto || '').trim().slice(0, 20);
+      const rol = ROLES_INVITABLES.includes(b.rol) ? b.rol : 'residente';
+      if (!nombre) throw new Fallo('Escribe el nombre de la persona');
+      if (['residente', 'propietario'].includes(rol) && !depto) throw new Fallo('Indica el departamento');
+      uid = (await db.query(`insert into auth.users (email, clave) values ($1, $2) returning id`, [email, SIN_CLAVE])).rows[0].id;
+      try {
+        await como(ses.user.id, async tx => {
+          await tx.query(`insert into public.usuarios (id, edificio_id, nombre, depto, rol, estado) values ($1, public.mi_edificio(), $2, $3, $4, 'activo')`, [uid, nombre, depto, rol]);
+          if (b.persona_id) await tx.query(`update public.registro_personas set uid = $1 where id = $2 and edificio_id = public.mi_edificio() and uid is null`, [uid, b.persona_id]);
+        });
+      } catch (e) { await db.query(`delete from auth.users where id = $1`, [uid]); throw e; }
+    }
+    const u = (await db.query(`select u.nombre, u.depto, u.rol, e.id as ed, e.nombre as edificio from public.usuarios u join public.edificios e on e.id = u.edificio_id where u.id = $1`, [uid])).rows[0];
+    const base = baseApp(req, b.base), token = crypto.randomBytes(32).toString('base64url');
+    await db.query(`update auth.users set invitacion = $2, invitacion_expira = now() + make_interval(days => $3), invitacion_enlace = $4 where id = $1`,
+      [uid, sha(token), INVITACION_DIAS, cifrarT(Buffer.from(base + '#activar=' + token))]);
+    const pila = (u.nombre.trim().split(/\s+/)[0] || '');
+    const texto = `Hola ${pila}:\n\nLa administración de ${u.edificio} creó una cuenta a tu nombre en Mi Edificio, la app del edificio${u.depto ? ` (departamento ${u.depto})` : ''}.\n\n`
+      + `Para entrar por primera vez, abre este enlace y elige tu contraseña (vale por ${INVITACION_DIAS} días):\n[[ACTIVAR:${uid}]]\n\n`
+      + `Después entras con tu correo (${email}) y esa contraseña.\n\n`;
+    const acceso = (await db.query(`select privado.texto_acceso($1, $2, $3) as t`, [u.ed, u.rol, base])).rows[0].t;
+    await db.query(`select privado.encolar_correo($1, $2, $3, $4, $5, 'aviso', $6)`, [u.ed, email, u.nombre, 'Se creó tu cuenta en Mi Edificio · ' + u.edificio, texto + acceso, 'invitacion/' + uid]);
+    anotar('inv|' + ses.user.id, true);
+    setTimeout(() => despacharCorreos().catch(e => log('correo:', e.message)), 50);
+    return { id: uid, reenviada, correo: !!CFG.correo && CFG.correo.activo !== false, enlace: base };
+  },
+  // Cuentas invitadas que aún no eligen su contraseña (para la lista de Usuarios)
+  async invitaciones(req, res, b, ses) {
+    if (!ses) throw new Fallo('Debes iniciar sesión', 401);
+    const yo = (await como(ses.user.id, tx => tx.query(`select public.es_admin() as admin, public.mi_edificio() as ed`))).rows[0];
+    if (!yo?.admin) throw new Fallo('Solo la administración', 403);
+    const r = await db.query(`select a.id, a.email, a.invitacion_expira as expira, a.invitacion_expira > now() as vigente from auth.users a join public.usuarios u on u.id = a.id
+      where u.edificio_id = $1 and a.invitacion is not null order by a.creado`, [yo.ed]);
+    return r.rows;
+  },
+  // Datos para la pantalla de activación (quién y en qué edificio), sin revelar nada si el enlace no sirve
+  async invitacion(req, res, { token }) {
+    const k = 'i|' + ipDe(req); frenar(k);
+    const x = await invitacionDe(token); anotar(k, !!x);
+    if (!x) throw new Fallo('El enlace no es válido o ya venció. Pide a la administración que te envíe otra invitación.');
+    return { email: x.email, nombre: x.nombre, depto: x.depto, edificio: x.edificio };
+  },
+  async activar(req, res, { token, clave }) {
+    const k = 'i|' + ipDe(req); frenar(k); validarClave(clave);
+    const x = await invitacionDe(token); anotar(k, !!x);
+    if (!x) throw new Fallo('El enlace no es válido o ya venció. Pide a la administración que te envíe otra invitación.');
+    await db.query(`update auth.users set clave = $2, clave_corta = false, clave_temporal = false, invitacion = null, invitacion_expira = null, invitacion_enlace = null, fallos = 0, bloqueo_hasta = null where id = $1`, [x.id, await cifrar(clave)]);
+    await db.query(`delete from auth.sesiones where user_id = $1`, [x.id]);
+    return abrirSesion(req, res, { id: x.id, email: x.email });
+  },
   async registro(req, res, { email, clave }) {
     email = String(email || '').trim().toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.length > 200) throw new Fallo('El correo no es válido');
@@ -410,7 +503,7 @@ const AUTH = {
     const ok = await como(ses.user.id, tx => tx.query(`select public.es_admin() and exists (select 1 from public.usuarios where id = $1 and edificio_id = public.mi_edificio()) as ok`, [uid]));
     if (!ok.rows[0]?.ok) throw new Fallo('Solo la administración puede restablecer contraseñas', 403);
     await exigirConfirmacion(req);
-    await db.query(`update auth.users set clave = $1, clave_corta = false, clave_temporal = true, fallos = 0, bloqueo_hasta = null where id = $2`, [await cifrar(clave), uid]);
+    await db.query(`update auth.users set clave = $1, clave_corta = false, clave_temporal = true, fallos = 0, bloqueo_hasta = null, invitacion = null, invitacion_expira = null, invitacion_enlace = null where id = $2`, [await cifrar(clave), uid]);
     await db.query(`delete from auth.sesiones where user_id = $1`, [uid]);
     return null;
   },
@@ -871,7 +964,7 @@ async function despacharCorreos() {
     for (let k = 0; k < r.rows.length; k++) {
       const x = r.rows[k];
       try {
-        const id = await enviarUno(t, { nombre: x.ed_nombre, email: x.ed_email }, x);
+        const id = await enviarUno(t, { nombre: x.ed_nombre, email: x.ed_email }, { ...x, texto: await ponerEnlaces(x.texto) });
         await db.query(`select privado.correos_resultado($1, true, null, $2)`, [x.id, id]);
         n++; correo.ultimo = new Date().toISOString(); correo.error = '';
       } catch (e) {

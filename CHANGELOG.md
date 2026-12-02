@@ -2,6 +2,9 @@
 
 ## Sin publicar
 
+- **Invitaciones por correo** (instalación local): la administración crea la cuenta de un residente, del comité o de conserjería desde Administración → Usuarios ("Invitar", de a una o varias a la vez pegando `depto; nombre; correo; rol`), desde el Registro ("Invitar a la app", para un copropietario o arrendatario con correo y sin cuenta, que queda vinculado a su ficha) o en el último paso del asistente de configuración. A la persona le llega un correo con un enlace para elegir su contraseña (vale 7 días y sirve una sola vez), lo que puede hacer en la app según su rol y una guía para dejarla como ícono en su teléfono (iPhone y Android). Entra ya aprobada. Usuarios muestra las invitaciones sin activar, con "Reenviar" (manda un enlace nuevo y anula el anterior). El enlace no queda guardado en la cola de correos: se pone al momento de enviarlo.
+- **Correo de bienvenida** al aprobar una cuenta que se registró sola, con lo que puede hacer y la guía del teléfono. **Correo con las nuevas funciones** al pasar a alguien al comité, a conserjería o a la administración (al comité y la administración les recomienda activar la verificación en dos pasos). Funciona también con Supabase.
+- **Mi cuenta → "Mi Edificio en tu teléfono"**: pasos para agregar la app a la pantalla de inicio, primero los del teléfono que se está usando, y en Android un botón "Instalar ahora" cuando el navegador lo permite.
 - Servidor local: al guardar varias filas de una vez en que no todas traen los mismos campos, lo que falta en una fila toma el valor por defecto de la columna (antes quedaba vacío y la base de datos podía rechazar la fila).
 
 ## 0.5.2 — 2026-12-01

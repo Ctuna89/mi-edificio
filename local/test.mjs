@@ -211,6 +211,31 @@ test('correo: la administración configura el SMTP y la app envía las notificac
     assert.ok(env, 'las citaciones quedan enviadas'); assert.ok(env.some(x => x.para === 'rita@test.cl'));
     const cita = recibidos.find(m => m.para.includes('rita@test.cl') && /Citaci/.test(m.cuerpo)); assert.match(cita.cuerpo, /Citaci/); assert.match(cita.cuerpo, /Reply-To|From: Torre Local|Torre Local/);
     assert.equal((await rita.db({ t: 'correos', op: 'select' })).data.length, 0, 'la cola es solo de la administración');
+    // Invitación: la administración crea la cuenta y a la persona le llega un enlace para elegir su contraseña
+    assert.equal((await rita.pedir('/api/auth/invitar', { email: 'nuevo@test.cl', nombre: 'Nico Nuevo', depto: '301' })).estado, 403, 'solo la administración invita');
+    assert.match((await ana.pedir('/api/auth/invitar', { email: 'rita@test.cl', nombre: 'Rita', depto: '1' })).error, /ya tiene una cuenta/);
+    const inv = await ana.pedir('/api/auth/invitar', { email: 'Nuevo@Test.cl', nombre: 'Nico Nuevo', depto: '301', base: 'https://otro-sitio.example/' });
+    assert.equal(inv.estado, 200, inv.error); assert.equal(inv.data.reenviada, false); assert.ok(!inv.data.enlace.includes('otro-sitio'), 'el enlace nunca apunta a otro sitio: usa el acceso desde internet o esta instalación');
+    const carta = await hasta(() => recibidos.find(m => m.para.includes('nuevo@test.cl')));
+    const plano = carta.cuerpo.replace(/=\n/g, '').replace(/=([0-9A-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+    assert.match(plano, /Agregar a pantalla de inicio/); assert.match(plano, /Anunciar visitas/);
+    const token = plano.match(/#activar=([A-Za-z0-9_-]+)/)[1];
+    const cola = (await ana.db({ t: 'correos', op: 'select', f: [['referencia', 'eq', 'invitacion/' + inv.data.id]] })).data;
+    assert.ok(cola.length === 1 && !cola[0].texto.includes(token) && cola[0].texto.includes('[[ACTIVAR:'), 'el enlace no queda guardado en la cola de correos');
+    assert.equal((await ana.pedir('/api/auth/invitaciones')).data.filter(x => x.email === 'nuevo@test.cl').length, 1, 'aparece como invitación pendiente');
+    assert.equal((await persona().entrar('nuevo@test.cl', 'invitacion')).estado, 400, 'sin activar no se puede entrar');
+    const nico = persona();
+    assert.equal((await nico.pedir('/api/auth/invitacion', { token })).data.nombre, 'Nico Nuevo');
+    assert.equal((await nico.pedir('/api/auth/activar', { token, clave: 'corta' })).estado, 400);
+    const act = await nico.pedir('/api/auth/activar', { token, clave: 'clave-de-nico-1' }); assert.equal(act.estado, 200, act.error);
+    assert.equal((await nico.db({ t: 'usuarios', op: 'select', f: [['id', 'eq', inv.data.id]] })).data[0].estado, 'activo', 'entra directo, ya aprobado');
+    assert.equal((await persona().pedir('/api/auth/activar', { token, clave: 'otra-clave-123' })).estado, 400, 'el enlace sirve una sola vez');
+    assert.equal((await persona().entrar('nuevo@test.cl', 'clave-de-nico-1')).estado, 200);
+    assert.match((await ana.pedir('/api/auth/invitar', { email: 'nuevo@test.cl' })).error, /ya tiene una cuenta/, 'una cuenta activa no se vuelve a invitar');
+    // Al sumarlo al comité le llega el correo con sus nuevas funciones
+    assert.equal((await ana.db({ t: 'usuarios', op: 'update', p: { rol: 'comite' }, f: [['id', 'eq', inv.data.id]] })).estado, 200);
+    assert.ok(await hasta(() => recibidos.find(m => m.para.includes('nuevo@test.cl') && /Aprobar multas/.test(m.cuerpo.replace(/=\n/g, '')))), 'correo de bienvenida al comité');
+    await ana.db({ t: 'usuarios', op: 'update', p: { rol: 'residente' }, f: [['id', 'eq', inv.data.id]] });
   } finally { smtp.close(); await ana.pedir('/api/correo/configurar', { borrar: true, proveedor: 'otro', host: 'x', remitente: 'a@b.cl' }); }
 });
 

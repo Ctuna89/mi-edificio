@@ -24,6 +24,11 @@ alter table auth.users add column if not exists clave_corta boolean not null def
 alter table auth.users add column if not exists clave_temporal boolean not null default false;
 -- Bloqueo por cuenta (contraseña o código equivocados), independiente de la dirección desde donde se intente
 alter table auth.users add column if not exists fallos int not null default 0;
+-- Cuenta creada por la administración: el enlace para elegir la contraseña (sha256 del token, y el enlace cifrado
+-- para enviarlo; el correo guardado en la base solo lleva un marcador, así nadie que lea los correos lo puede usar)
+alter table auth.users add column if not exists invitacion text;
+alter table auth.users add column if not exists invitacion_expira timestamptz;
+alter table auth.users add column if not exists invitacion_enlace text;
 alter table auth.users add column if not exists bloqueo_hasta timestamptz;
 create table if not exists auth.sesiones (
   token_hash text primary key,           -- sha256 del token de la cookie

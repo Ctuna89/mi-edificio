@@ -69,6 +69,10 @@ function createClient(){
     }) },
     // Solo modo local: lo que no existe en Supabase
     local:{ restablecer:(uid,clave)=>api('/api/auth/restablecer',{uid, clave}),
+      // cuentas creadas por la administración: invitación por correo y activación con el enlace
+      invitar:d=>api('/api/auth/invitar',d), invitaciones:()=>api('/api/auth/invitaciones'),
+      invitacion:token=>api('/api/auth/invitacion',{token}),
+      async activar(token,clave){ const r=await api('/api/auth/activar',{token, clave}); if(r.error) return r; sesion=r.data; avisar('SIGNED_IN'); return {data:{session:sesion}, error:null}; },
       confirmar:(clave,codigo)=>api('/api/auth/confirmar',{clave, codigo},true),
       cerrarOtras:()=>api('/api/auth/cerrar_otras'), cerrarDe:uid=>api('/api/auth/cerrar_de',{uid}),
       // verificación en dos pasos (TOTP) de la instalación local

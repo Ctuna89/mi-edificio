@@ -63,6 +63,9 @@ alter table public.edificios add column if not exists registro jsonb not null de
 -- registro.pedir_cedula: si el edificio pide una foto de la cédula de cada copropietario una vez al año (lo decide la
 -- administración al configurar; por defecto no). Al desactivarlo se borran las fotos guardadas.
 -- fondos_cfg.permitir_negativo: si un fondo puede usarse por más de lo que tiene y quedar en negativo (por defecto no)
+-- Dirección con que los residentes abren la app (la del acceso desde internet, o la del sitio en Supabase): la
+-- usan los correos de bienvenida e invitación. La actualiza la app de la administración.
+alter table public.edificios add column if not exists url_app text not null default '';
 alter table public.edificios add column if not exists fondos_cfg jsonb not null default '{"permitir_negativo":false}'::jsonb;
 -- Asambleas: días de anticipación de la citación y plazo para firmar el acta
 alter table public.edificios add column if not exists asambleas jsonb not null default '{"cita_min":5,"cita_max":15,"dias_acta":30}'::jsonb;
@@ -3276,6 +3279,82 @@ drop trigger if exists asamblea_votos_fijos on public.asamblea_votos;
 create trigger asamblea_votos_fijos before update or delete on public.asamblea_votos for each row execute function privado.votos_fijos();
 
 -- ---------- Correos ----------
+-- Qué puede hacer cada rol en la app, y cómo dejarla como un ícono en el teléfono (para los correos de bienvenida,
+-- invitación y cambio de rol)
+create or replace function privado.texto_acceso(p_e uuid, p_rol text, p_enlace text) returns text
+language plpgsql stable security definer set search_path = public as $$
+declare ed public.edificios; t text; u text;
+begin
+  select * into ed from public.edificios where id = p_e;
+  u := coalesce(nullif(trim(p_enlace), ''), nullif(trim(ed.url_app), ''));
+  t := case
+    when p_rol in ('residente','propietario') then
+      E'Desde Mi Edificio puedes:\n'
+      || E'• Ver tus gastos comunes, su detalle y tu estado de cuenta.\n'
+      || E'• Anunciar visitas: reciben un código QR para entrar.\n'
+      || E'• Saber cuándo llega una encomienda a tu nombre.\n'
+      || E'• Reservar el quincho, el salón y otros espacios comunes.\n'
+      || E'• Reportar problemas y seguir cómo avanzan.\n'
+      || E'• Leer los comunicados y votar en encuestas y asambleas.\n'
+      || E'• Escribir a conserjería, al comité o a la administración, y conversar con tus vecinos en el chat de la comunidad (cifrado de extremo a extremo).\n'
+      || E'• Encontrar técnicos recomendados por los vecinos y publicar avisos para vender, regalar o prestar.\n'
+      || case when p_rol = 'propietario' then E'• Mantener al día el registro de copropietarios y los seguros de tu unidad.\n' else '' end
+    when p_rol = 'conserje' then
+      E'Desde Mi Edificio, en conserjería puedes:\n'
+      || E'• Registrar visitas (también con su código QR) y encomiendas, y avisar a cada departamento.\n'
+      || E'• Controlar los estacionamientos de visita.\n'
+      || E'• Llevar el libro de novedades y entregar el turno.\n'
+      || E'• Hacer las rondas, registrar a técnicos y proveedores, y reportar incidencias.\n'
+      || E'• Consultar el plan de emergencia y las fichas de cada unidad.\n'
+      || E'Entra siempre con tu propia cuenta y cierra la sesión al terminar el turno.\n'
+    when p_rol = 'comite' then
+      E'Como miembro del comité, en Mi Edificio puedes:\n'
+      || E'• Revisar las finanzas: cobros, pagos, morosidad, banco, presupuesto y rendición de cuentas.\n'
+      || E'• Aprobar multas y suspensiones de luz (nunca las de tu propia unidad) y revisar casos.\n'
+      || E'• Convocar y conducir asambleas, con quórum, poderes y votaciones en vivo.\n'
+      || E'• Publicar comunicados y encuestas, y seguir las mantenciones y su calendario.\n'
+      || E'• Decidir si la administración y la conserjería participan del chat de la comunidad, y moderarlo.\n'
+      || E'• Consultar el registro de copropietarios, los seguros y los contratos.\n'
+      || E'Por seguridad, activa la verificación en dos pasos en Mi cuenta: tu cuenta ve información de todo el edificio.\n'
+    when p_rol = 'admin' then
+      E'Como administración, en Mi Edificio gestionas el edificio completo: gastos comunes, cobranza, finanzas, registro, asambleas, mantenciones, usuarios y configuración.\n'
+      || E'Por seguridad, activa la verificación en dos pasos en Mi cuenta.\n'
+    when p_rol = 'mantencion' then
+      E'Como empresa de mantención, en Mi Edificio recibes las órdenes de trabajo del edificio, agendas tus visitas y envías el cierre técnico con fotos e informe.\n'
+    else '' end;
+  t := t || E'\nAbre la app aquí: ' || coalesce(u, '(pide la dirección a la administración del edificio)') || E'\n'
+    || E'\nPara tenerla como una app en tu teléfono:\n'
+    || E'• iPhone: abre el enlace en Safari, toca el botón Compartir (el cuadrado con una flecha hacia arriba) y elige «Agregar a pantalla de inicio».\n'
+    || E'• Android: abre el enlace en Chrome, toca el menú (los tres puntos) y elige «Instalar aplicación» o «Agregar a la pantalla principal».\n'
+    || E'Aparecerá el ícono de Mi Edificio junto a tus otras apps. Para recibir avisos (encomiendas, visitas, mensajes), entra a Mi cuenta y activa las notificaciones; en iPhone funcionan al abrirla desde ese ícono.\n'
+    || E'\nNadie de la administración te pedirá tu contraseña. Si no esperabas este correo, ignóralo.';
+  return t;
+end $$;
+
+-- Bienvenida al aprobar una cuenta, y correo del nuevo rol al pasar al comité, a conserjería o a la administración
+create or replace function privado.tg_usuario_bienvenida() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare ed public.edificios; mail text; rotulo text;
+begin
+  if new.estado <> 'activo' then return null; end if;
+  select * into ed from public.edificios where id = new.edificio_id;
+  select email into mail from auth.users where id = new.id;
+  if mail is null then return null; end if;
+  if tg_op = 'UPDATE' and old.estado = 'pendiente' then
+    perform privado.encolar_correo(new.edificio_id, mail, new.nombre, 'Ya puedes entrar a Mi Edificio · ' || ed.nombre,
+      'Hola ' || coalesce(nullif(split_part(trim(new.nombre), ' ', 1), ''), '') || E':\n\nLa administración de ' || ed.nombre || ' aprobó tu acceso a Mi Edificio, la app del edificio. Entras con tu correo (' || mail || E') y la contraseña que elegiste al registrarte.\n\n'
+      || privado.texto_acceso(new.edificio_id, new.rol::text, null), 'aviso', 'bienvenida/' || new.id);
+  elsif tg_op = 'UPDATE' and old.estado = 'activo' and new.rol is distinct from old.rol and new.rol in ('comite','conserje','admin') then
+    rotulo := case new.rol when 'comite' then 'al comité' when 'conserje' then 'a conserjería' else 'a la administración' end;
+    perform privado.encolar_correo(new.edificio_id, mail, new.nombre, 'Te sumaste ' || rotulo || ' en Mi Edificio · ' || ed.nombre,
+      'Hola ' || coalesce(nullif(split_part(trim(new.nombre), ' ', 1), ''), '') || E':\n\nAhora tu cuenta de Mi Edificio en ' || ed.nombre || ' tiene el rol de ' || case new.rol when 'comite' then 'comité' when 'conserje' then 'conserjería' else 'administración' end || E'. Esto es lo nuevo que puedes hacer.\n\n'
+      || privado.texto_acceso(new.edificio_id, new.rol::text, null), 'aviso', 'rol/' || new.id || '/' || new.rol);
+  end if;
+  return null;
+end $$;
+drop trigger if exists usuario_bienvenida on public.usuarios;
+create trigger usuario_bienvenida after update of estado, rol on public.usuarios for each row execute function privado.tg_usuario_bienvenida();
+
 create or replace function privado.encolar_correo(p_e uuid, p_para text, p_nombre text, p_asunto text, p_texto text, p_tipo text, p_ref text) returns void
 language plpgsql security definer set search_path = public as $$
 begin

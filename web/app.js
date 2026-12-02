@@ -222,7 +222,12 @@ async function boot(){
   // Nunca dentro de un marco de otro sitio (clickjacking); el servidor local además envía X-Frame-Options: DENY
   if(window.top!==window.self){ document.body.innerHTML='<p style="padding:20px;font-family:sans-serif">Abre Mi Edificio directamente, no dentro de otra página.</p>'; return; }
   if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js').catch(e=>console.warn('sw',e)); navigator.serviceWorker.addEventListener('message',e=>{ if(e.data?.ir) location.hash=e.data.ir; }); }
+  window.addEventListener('beforeinstallprompt', e=>{ e.preventDefault(); S.instalar=e; });   // Android: botón "Instalar" en Mi cuenta
+  const enlaceActivar=()=>{ const x=CFG.LOCAL&&/^#activar=([A-Za-z0-9_-]{20,100})$/.exec(location.hash); if(x) history.replaceState(null,'',location.pathname+location.search); return x; };   // el enlace no queda en el historial
+  const act=enlaceActivar();
+  window.addEventListener('hashchange', ()=>{ const x=enlaceActivar(); if(x){ S.ready=false; viewActivar(x[1]); } });   // enlace abierto con la app ya abierta
   const {data:{session}} = await sb.auth.getSession();
+  if(act){ S.session=session; S.uid=session?.user?.id||null; sb.auth.onAuthStateChange((ev,sess)=>{ const was=S.uid; S.session=sess; S.uid=sess?.user?.id||null; if(was!==S.uid){ teardown(); S.uid? start() : viewAuth(); } }); viewActivar(act[1]); return; }
   sb.auth.onAuthStateChange((ev,sess)=>{ const was=S.uid; S.session=sess; S.uid=sess?.user?.id||null; if(was!==S.uid){ teardown(); S.uid? start() : viewAuth(); } });
   S.session=session; S.uid=session?.user?.id||null;
   S.uid? start() : viewAuth();
@@ -245,6 +250,68 @@ function viewAuth(mode='login', msg=''){
     else { await q(sb.auth.resetPasswordForEmail(d.email.trim(),{redirectTo:location.origin+location.pathname+'#perfil'})); viewAuth('login','Si el correo existe, recibirás un enlace para cambiar la contraseña.'); return; }
   }catch(err){ $('#authErr').innerHTML=`<div class="err">${esc(traducirAuth(errMsg(err)))}</div>`; busy(b,false); } });
 }
+// Primera entrada de una cuenta creada por la administración: la persona elige su contraseña con el enlace del correo
+async function viewActivar(token){
+  render(`<div class="auth"><div class="center" style="margin-bottom:16px"><div class="logo-prev" style="margin:0 auto 10px">🏢</div><h1 style="margin:0">Mi Edificio</h1></div><div class="card" id="actCard"><div class="empty">Revisando el enlace…</div></div></div>`);
+  let x; try{ x=await q(sb.local.invitacion(token)); }catch(err){ $('#actCard').innerHTML=`<div class="err">${esc(errMsg(err))}</div><div class="links"><a href="#" id="actLogin">Ir a iniciar sesión</a></div>`; $('#actLogin').addEventListener('click',e=>{ e.preventDefault(); S.uid?location.reload():viewAuth(); }); return; }
+  $('#actCard').innerHTML=`<h3>Hola, ${esc(x.nombre.split(' ')[0])}</h3><p>La administración de <b>${esc(x.edificio)}</b> creó tu cuenta${x.depto?` del departamento <b>${esc(x.depto)}</b>`:''}. Elige tu contraseña para entrar.</p><div id="authErr"></div>
+    <form id="fAct"><label class="f"><span>Correo</span><input type="email" name="email" value="${esc(x.email)}" readonly autocomplete="username"></label>
+    <label class="f"><span>Contraseña (mínimo 12 caracteres)</span><input type="password" name="pass" required minlength="12" autocomplete="new-password"></label>
+    <label class="f"><span>Repite la contraseña</span><input type="password" name="pass2" required minlength="12" autocomplete="new-password"></label>
+    <p class="small muted">Usa una frase fácil de recordar para ti y difícil de adivinar, por ejemplo tres o cuatro palabras. Nadie de la administración te la pedirá.</p><button class="btn full">Activar mi cuenta</button></form>
+    <div class="links"><a href="#" id="actLogin">Ya tengo contraseña</a></div>`;
+  $('#actLogin').addEventListener('click',e=>{ e.preventDefault(); S.uid?location.reload():viewAuth(); });
+  $('#fAct').addEventListener('submit', async e=>{ e.preventDefault(); const d=formData(e.target), b=$('button',e.target); $('#authErr').innerHTML='';
+    if(d.pass!==d.pass2){ $('#authErr').innerHTML='<div class="err">Las contraseñas no coinciden</div>'; return; }
+    busy(b,true,'Activando…'); E2E.passPend=d.pass;
+    try{ await q(sb.local.activar(token, d.pass)); }catch(err){ E2E.passPend=null; $('#authErr').innerHTML=`<div class="err">${esc(traducirAuth(errMsg(err)))}</div>`; busy(b,false); } });
+}
+// ---------- Invitaciones por correo (modo local): la administración crea la cuenta y la persona la activa ----------
+const ROL_INV={residente:'Residente o arrendatario', propietario:'Propietario', comite:'Comité', conserje:'Conserje'};
+// Una persona por línea: depto; nombre; correo; rol (opcional). También sirve pegar columnas desde Excel.
+function leerInvitaciones(txt){
+  return String(txt||'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean).map(l=>{ const c=l.split(/[;\t]/).map(x=>x.trim()).filter(Boolean);
+    const email=c.find(x=>x.includes('@'))||''; const rk=x=>{ const n=x.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,''); return n.startsWith('comite')?'comite':n.startsWith('conserje')?'conserje':n.startsWith('propietari')||n.startsWith('copropietari')?'propietario':n.startsWith('residente')||n.startsWith('arrendatari')?'residente':''; };
+    const rolTxt=c.find(x=>x!==email&&rk(x)); const resto=c.filter(x=>x!==email&&x!==rolTxt);
+    const [depto,nombre]=resto.length>=2?resto:['',resto[0]||''];
+    return {linea:l, email, nombre, depto, rol:rolTxt?rk(rolTxt):'residente'}; });
+}
+async function invitarVarios(lista){
+  const base=S.dirPublica||location.origin+location.pathname, err=[]; let ok=0, sinCorreo=false;
+  for(const p of lista){ if(!p.email){ err.push(`${p.linea}: falta el correo`); continue; }
+    try{ const r=await q(sb.local.invitar({...p, base})); ok++; if(!r.correo) sinCorreo=true; }catch(e){ err.push(`${p.email}: ${errMsg(e)}`); } }
+  return {ok, err, sinCorreo};
+}
+const avisoInvitados=r=>(r.ok?`${r.ok===1?'Se envió 1 invitación':'Se enviaron '+r.ok+' invitaciones'}.`:'')+(r.sinCorreo?' El correo del edificio no está configurado: quedarán en la cola hasta que lo configures en Administración → Edificio.':'');
+function invitarModal(pre={}, listo){
+  const m=modal(`<h3>Invitar por correo</h3><p class="small muted">Se crea la cuenta y a la persona le llega un correo con un enlace para elegir su contraseña (vale 7 días), lo que puede hacer en la app y cómo dejarla como ícono en su teléfono. Entra ya aprobada, con el departamento y rol que indiques.</p>
+    <form id="fInv"><div class="row"><label class="f grow"><span>Nombre</span><input type="text" name="nombre" value="${esc(pre.nombre||'')}" required></label><label class="f"><span>Depto</span><input type="text" name="depto" value="${esc(pre.depto||'')}" list="dlu" style="width:90px"></label></div>
+    <div class="row"><label class="f grow"><span>Correo</span><input type="email" name="email" value="${esc(pre.email||'')}" required></label><label class="f"><span>Rol</span><select name="rol">${Object.entries(ROL_INV).map(([k,v])=>`<option value="${k}" ${pre.rol===k?'selected':''}>${v}</option>`).join('')}</select></label></div>
+    <div id="invTun"></div><div id="invErr"></div><button class="btn full">Enviar invitación</button></form>
+    ${pre.persona_id?'':`<details style="margin-top:12px"><summary class="small">Invitar a varias personas a la vez</summary><p class="small muted">Una persona por línea: <code>depto; nombre; correo; rol</code>. El rol es opcional (residente, propietario, comité o conserje). Puedes pegar columnas copiadas de Excel.</p>
+      <form id="fInvV"><textarea name="lista" rows="6" placeholder="101; Ana Pérez; ana@correo.cl; propietario&#10;; Juan Soto; juan@correo.cl; comité"></textarea><div id="invErrV"></div><button class="btn sec full">Enviar invitaciones</button></form></details>`}`);
+  q(sb.local.tunel.estado()).then(e=>{ const x=$('#invTun',m); if(x&&!(e.estado==='conectado'&&e.direccion)) x.innerHTML='<div class="note small">El acceso desde internet no está activo: el enlace del correo solo funcionará en este computador o en la red del edificio. Actívalo en Administración → Edificio antes de invitar.</div>'; }).catch(()=>{});
+  const fin=(r,errEl)=>{ if(r.err.length){ $(errEl,m).innerHTML=`<div class="err">${r.err.map(esc).join('<br>')}</div>`; if(r.ok) toast(avisoInvitados(r)); } else { closeModal(); toast(avisoInvitados(r)); } if(r.ok) listo?.(); };
+  $('#fInv',m).addEventListener('submit', async e=>{ e.preventDefault(); const d=formData(e.target), b=$('button',e.target); busy(b,true,'Enviando…');
+    if(['residente','propietario'].includes(d.rol)&&!d.depto.trim()){ $('#invErr',m).innerHTML='<div class="err">Indica el departamento</div>'; busy(b,false); return; }
+    const r=await invitarVarios([{linea:d.email, email:d.email.trim(), nombre:d.nombre.trim(), depto:d.depto.trim(), rol:d.rol, persona_id:pre.persona_id}]); busy(b,false); fin(r,'#invErr'); });
+  $('#fInvV',m)?.addEventListener('submit', async e=>{ e.preventDefault(); const l=leerInvitaciones(formData(e.target).lista), b=$('button',e.target); if(!l.length) return; busy(b,true,'Enviando…'); const r=await invitarVarios(l); busy(b,false); fin(r,'#invErrV'); });
+}
+// Dirección con que los residentes abren la app, para los correos de bienvenida (la mantiene al día la administración)
+function sincronizarUrlApp(){
+  if(realRole()!=='admin'||!S.cfg) return; const u=CFG.LOCAL?(S.dirPublica||''):location.origin+location.pathname;
+  if((S.cfg.url_app||'')!==u) q(T('edificios').update({url_app:u}).eq('id',S.cfg.id)).catch(()=>{});
+}
+// Cómo dejar la app como ícono en el teléfono (no hay app en las tiendas: es una app web instalable)
+function guiaTelefono(){
+  const ua=navigator.userAgent, ios=/iPhone|iPad|iPod/.test(ua)||(/Macintosh/.test(ua)&&navigator.maxTouchPoints>1), android=/Android/.test(ua);
+  const inst=matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+  const pIos=`<div class="item static"><div class="hd"><b>📱 iPhone o iPad</b></div><ol class="small" style="margin:4px 0 0;padding-left:20px;line-height:1.7"><li>Abre Mi Edificio en <b>Safari</b>.</li><li>Toca <b>Compartir</b> (el cuadrado con una flecha hacia arriba, abajo en la pantalla).</li><li>Elige <b>Agregar a pantalla de inicio</b> y luego <b>Agregar</b>.</li><li>Abre la app desde el ícono nuevo y activa las notificaciones aquí, en Mi cuenta (en iPhone solo funcionan desde el ícono).</li></ol></div>`;
+  const pAnd=`<div class="item static"><div class="hd"><b>🤖 Android</b>${S.instalar?'<button class="btn sm" id="bInstalar">Instalar ahora</button>':''}</div><ol class="small" style="margin:4px 0 0;padding-left:20px;line-height:1.7"><li>Abre Mi Edificio en <b>Chrome</b>.</li><li>Toca el menú <b>⋮</b> (arriba a la derecha).</li><li>Elige <b>Instalar aplicación</b> o <b>Agregar a la pantalla principal</b>.</li><li>Abre la app desde el ícono y activa las notificaciones aquí, en Mi cuenta.</li></ol></div>`;
+  return `${inst?'<div class="info">Ya estás usando Mi Edificio desde el ícono de tu teléfono o computador.</div>':`<p class="small muted">Mi Edificio no se descarga de una tienda: se agrega a la pantalla de inicio y queda como cualquier app, con su ícono y sus avisos.</p>`}
+    <div class="list">${ios?pIos+pAnd:pAnd+pIos}</div><p class="small muted">Dirección de la app: <b>${esc((CFG.LOCAL?S.cfg?.url_app:'')||location.origin+location.pathname)}</b></p>`;
+}
+function guiaTelefonoEventos(el){ $('#bInstalar',el)?.addEventListener('click', async()=>{ const e=S.instalar; if(!e) return; S.instalar=null; e.prompt(); try{ await e.userChoice; }catch(x){} }); }
 // Confirmar la identidad antes de un cambio delicado (lo pide el servidor local). Devuelve true si se confirmó.
 window.miEdificioReconfirmar = conCodigo => new Promise(res => {
   // ventana propia: no cierra la que estaba abierta (por ejemplo, el asistente de configuración)
@@ -436,9 +503,10 @@ VIEWS.perfil = function(){
   <h2>Ejercer tus derechos</h2><p class="small muted">Según la Ley 21.719 puedes pedir acceso, rectificación, supresión, oposición, portabilidad o bloqueo de tus datos. La administración debe responder en 30 días corridos.</p>
   <form id="fSd" class="row wrap" style="align-items:flex-end"><label class="f" style="margin:0"><span>Qué pides</span><select name="tipo">${Object.entries(TIPO_SOLICITUD).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label><label class="f grow" style="margin:0"><span>Detalle</span><input type="text" name="detalle" placeholder="Qué datos y qué necesitas" required></label><button class="btn sec">Enviar solicitud</button></form>
   <div id="pSol" class="list" style="margin-top:10px"></div></div>
+  <div class="card"><h3>Mi Edificio en tu teléfono</h3><div id="pTel2">${guiaTelefono()}</div></div>
   <div class="card"><h3>Notificaciones</h3><div id="pushBody" class="small muted">Comprobando…</div></div>
   <button class="btn dan" id="out">Cerrar sesión</button>`);
-  pushCard();
+  guiaTelefonoEventos($('#pTel2')); pushCard();
   q(T('contactos').select('telefono').eq('uid',S.uid)).then(r=>{ const i=$('#pTel'); if(i){ i.value=r[0]?.telefono||''; i.placeholder=''; } }).catch(()=>{ const i=$('#pTel'); if(i) i.placeholder=''; });
   watch(['consentimientos','solicitudes_datos'], async()=>{ const [c,sd]=await Promise.all([q(T('consentimientos').select('*').eq('uid',S.uid).order('otorgado_at',{ascending:false})).catch(()=>[]), q(T('solicitudes_datos').select('*').eq('uid',S.uid).order('ts',{ascending:false})).catch(()=>[])]); return {c,sd}; },
     ({c,sd})=>{ const a=$('#pCons'), b=$('#pSol'); if(!a) return;
@@ -587,7 +655,8 @@ VIEWS.inicio = function(){
   <h2>Últimos comunicados</h2><div id="homeCom" class="list"><div class="empty">Cargando…</div></div>`);
   $('#bWizHome')?.addEventListener('click',e=>{ e.preventDefault(); asistente(); });
   if(CFG.LOCAL && realRole()==='admin') sb.local.sistema.estado().then(({data:e})=>{ const el=$('#homeVer'); if(el&&e&&e.hayNueva) el.innerHTML=`<div class="info">Hay una versión nueva de Mi Edificio (${esc(e.ultima.version)}). <a href="#admin">Ver y actualizar</a>.</div>`; });
-  if(CFG.LOCAL && realRole()==='admin') sb.local.tunel.estado().then(({data:e})=>{ const el=$('#homeTun'); if(!el||!e) return; S.dirPublica=e.estado==='conectado'&&e.direccion?e.direccion+'/':'';
+  if(!CFG.LOCAL) sincronizarUrlApp();
+  if(CFG.LOCAL && realRole()==='admin') sb.local.tunel.estado().then(({data:e})=>{ if(!e) return; S.dirPublica=e.estado==='conectado'&&e.direccion?e.direccion+'/':''; sincronizarUrlApp(); const el=$('#homeTun'); if(!el) return;
     el.innerHTML=e.modo==='apagado'?'<div class="note">La app solo se puede usar dentro del edificio. <a href="#admin">Activa el acceso desde internet</a>.</div>':e.estado==='error'||e.estado==='sin-programa'?'<div class="err">El acceso desde internet no está funcionando. <a href="#admin">Revisar</a>.</div>':''; });
   if(CFG.LOCAL && realRole()==='admin') sb.local.respaldo.estado().then(({data:e})=>{ const el=$('#homeResp'); if(!el||!e) return; const viejo=e.ultimo&&Date.now()-new Date(e.ultimo.fecha)>3*86400000;
     el.innerHTML=!e.configurado?'<div class="note">Los respaldos solo quedan en este computador. <a href="#admin">Configura el respaldo en la nube</a>.</div>':e.ultimo&&!e.ultimo.ok?'<div class="err">El último respaldo en la nube falló. <a href="#admin">Revisar</a>.</div>':viejo?'<div class="note">No hay un respaldo en la nube desde hace más de 3 días. <a href="#admin">Revisar</a>.</div>':''; });
@@ -1406,13 +1475,14 @@ VIEWS.registro = function(){
       <h2>Unidades</h2><div class="card" style="overflow:auto"><table><thead><tr><th>Unidad</th><th>Copropietarios</th><th>Arrendatarios y ocupantes</th><th>Confirmado</th><th>Revisar</th></tr></thead><tbody>${est.map(x=>`<tr data-ud="${esc(x.depto)}" style="cursor:pointer"><td><b>${esc(x.depto)}</b></td><td class="small">${vig(x.depto,'copropietario').map(p=>esc(p.nombre)).join(', ')||'—'}</td><td class="small">${vig(x.depto,'arrendatario').length+vig(x.depto,'ocupante').length||'—'}${S.unidades[x.depto]?.arrendatario_representa===false?' · <span class="muted">arrendatario no representa</span>':''}</td><td>${x.confirmado?'<span class="pill ok">✓</span>':'<span class="pill mu">No</span>'}</td><td>${x.faltantes.map(f=>`<span class="pill er">${esc(f)}</span>`).join(' ')}${x.pendientes?` <span class="pill wa">${x.pendientes} por revisar</span>`:''}</td></tr>`).join('')}</tbody></table></div>`; };
   const unidad=d=>{ const lst=ps.filter(p=>p.depto===d).sort((a,b)=>(a.hasta?1:0)-(b.hasta?1:0)||a.relacion.localeCompare(b.relacion));
     const m=modal(`<h3>Registro · Depto ${esc(d)}</h3><p class="small muted">${S.unidades[d]?.arrendatario_representa===false?'El copropietario declaró que el arrendatario u ocupante <b>no</b> lo representa en asambleas.':'Si el copropietario no asiste ni da poder, lo representa el arrendatario u ocupante (Ley 21.442, art. 5).'}</p>
-      <div class="list">${lst.map(p=>filaRegistro(p, adm&&p.estado==='vigente'&&!p.hasta?`<button class="btn sec sm" data-fin="${p.id}">Terminar relación</button>${p.rut?`<button class="btn sec sm" data-verif="${p.id}">${p.identidad_at?'Volver a verificar identidad':'Verificar identidad en persona'}</button>`:''}`:'')).join('')||'<div class="empty">Sin personas registradas</div>'}</div>
+      <div class="list">${lst.map(p=>filaRegistro(p, adm&&p.estado==='vigente'&&!p.hasta?`<button class="btn sec sm" data-fin="${p.id}">Terminar relación</button>${p.rut?`<button class="btn sec sm" data-verif="${p.id}">${p.identidad_at?'Volver a verificar identidad':'Verificar identidad en persona'}</button>`:''}${CFG.LOCAL&&p.correo&&!p.uid&&!p.menor&&!p.persona_juridica?`<button class="btn sec sm" data-invreg="${p.id}">Invitar a la app</button>`:''}`:'')).join('')||'<div class="empty">Sin personas registradas</div>'}</div>
       <h2>Documentos del año</h2>${bloqueDocsAnio(d, docs, ps, {subir:adm, cedulas:adm})}
       ${docs.some(x=>x.depto===d&&x.estado==='en_revision')?`<div class="list" style="margin-top:8px">${docs.filter(x=>x.depto===d&&x.estado==='en_revision').map(x=>filaDoc(x, ps, {revisar:adm})).join('')}</div>`:''}
       <div class="row wrap" style="justify-content:flex-end;gap:6px;margin-top:12px">${adm?'<button class="btn" id="rgAdd">+ Agregar persona</button>':''}<button class="btn sec" data-close>Cerrar</button></div>`);
     firmarPendientes?.();
     $('#rgAdd',m)?.addEventListener('click',()=>formPersonaRegistro(d, listo, true));
     m.addEventListener('click', async e=>{ if(subirDocAnio(e, ps, listo)||await revisarDoc(e, listo)) return;
+      const iv=e.target.closest('[data-invreg]'); if(iv){ const p=ps.find(x=>x.id===iv.dataset.invreg); if(!p) return; invitarModal({nombre:p.nombre, depto:p.depto, email:p.correo, rol:p.relacion==='copropietario'?'propietario':'residente', persona_id:p.id}, listo); return; }
       const v=e.target.closest('[data-verif]'); if(v){ const p=ps.find(x=>x.id===v.dataset.verif); if(!p) return;
         const mv=modal(`<h3>Verificar identidad en persona</h3><p class="small muted">Pide la cédula original a ${esc(p.nombre)} y compara: no se guarda ninguna copia, solo quién verificó y cuándo.</p><form id="fVer"><label class="sw" style="align-items:flex-start;margin-bottom:10px"><input type="checkbox" name="ok" required> <span>Vi la cédula original de <b>${esc(p.nombre)}</b> y su RUT coincide con <b>${esc(p.rut)}</b>.</span></label><label class="f"><span>Nota (opcional)</span><input type="text" name="nota" maxlength="200" placeholder="Ej: en la oficina de administración"></label><button class="btn full">Marcar como verificada</button></form>`);
         $('#fVer',mv).addEventListener('submit', async ev=>{ ev.preventDefault(); try{ await q(sb.rpc('verificar_identidad',{p_persona:p.id, p_nota:formData(ev.target).nota.trim()})); closeModal(); toast('Identidad verificada'); listo(); }catch(err){ toast(errMsg(err)); } }); return; }
@@ -3112,10 +3182,13 @@ function asistente(i=0){
       h:()=>'<div id="wResp" class="small muted">Buscando carpetas de nube en este computador…</div>',
       ini:async m=>{ try{ const e=await q(sb.local.respaldo.estado()); m._resp=e; const el=$('#wResp',m); if(!el) return; el.className=''; el.innerHTML=(e.configurado?respaldoEstado(e):'')+respaldoCampos(e); respaldoEventos(el); }catch(err){ const el=$('#wResp',m); if(el) el.innerHTML=`<div class="err">${esc(errMsg(err))}</div>`; } },
       g:async(d,m)=>{ if(!d.carpeta||!d.carpeta.trim()) return; await respaldoGuardar(d, m._resp||{}); sb.local.respaldo.ahora().then(()=>{},()=>{}); }}]:[]),
-    {t:'Invita a tu comunidad', d:'Comparte este enlace con residentes, conserjes y empresas. Al crear su cuenta quedarán pendientes hasta que los apruebes.',
-      h:()=>`<div class="row wrap"><input type="text" id="wInv" class="grow" readonly value="${esc(inv)}"><button type="button" class="btn sec" id="wCopiar">Copiar enlace</button></div><div style="height:14px"></div>
+    {t:'Invita a tu comunidad', d:CFG.LOCAL?'Invita por correo al comité, a conserjería y a los residentes: a cada uno le llega su cuenta lista, con lo que puede hacer y cómo dejar la app en su teléfono. También puedes compartir el enlace para que se registren solos (quedan pendientes hasta que los apruebes).':'Comparte este enlace con residentes, conserjes y empresas. Al crear su cuenta quedarán pendientes hasta que los apruebes; al aprobarlos les llega un correo de bienvenida.',
+      h:()=>`${CFG.LOCAL?`<label class="f"><span>Invitar por correo (opcional): una persona por línea, <code>depto; nombre; correo; rol</code></span><textarea name="invitados" rows="5" placeholder="; Juan Soto; juan@correo.cl; comité&#10;; Pedro Rojas; pedro@correo.cl; conserje&#10;101; Ana Pérez; ana@correo.cl; propietario"></textarea></label><p class="small muted" style="margin-top:-6px">Rol: residente (si lo omites), propietario, comité o conserje. Puedes pegar columnas copiadas de Excel, o invitar después desde Administración → Usuarios.</p>`:''}
+        <div class="row wrap"><input type="text" id="wInv" class="grow" readonly value="${esc(inv)}"><button type="button" class="btn sec" id="wCopiar">Copiar enlace</button></div><div style="height:14px"></div>
         <div class="small"><b>Lo que sigue</b><ol style="margin:6px 0 0;padding-left:20px;line-height:1.7"><li>Aprueba a quienes se registren en Administración → Usuarios, asignándoles depto y rol.</li><li>Publica el primer período en Gastos comunes.</li><li>Activa tus notificaciones en Mi cuenta.</li></ol></div>`,
-      g:()=>upd({configurado_at:now()})},
+      g:async d=>{ const l=leerInvitaciones(d.invitados);
+        if(l.length){ const r=await invitarVarios(l); if(r.err.length) throw new Error((r.ok?avisoInvitados(r)+' ':'')+'No se pudo invitar a: '+r.err.join(' · ')+'. Corrige esas líneas (las demás ya quedaron invitadas) o déjalas en blanco.'); if(r.ok) toast(avisoInvitados(r)); }
+        await upd({configurado_at:now()}); }},
   ];
   const n=PASOS.length, p=PASOS[i], ult=i===n-1;
   const m=modal(`<div class="small muted">Configuración inicial · paso ${i+1} de ${n}</div><div class="bar" style="margin:6px 0 14px"><i style="width:${Math.round((i+1)/n*100)}%;background:var(--p)"></i></div>
@@ -3303,7 +3376,11 @@ ADMIN.usuarios = function(el){
   const us=Object.values(S.users); const pend=us.filter(u=>u.estado==='pendiente'); const act=us.filter(u=>u.estado!=='pendiente');
   const row=u=>`<tr><td><b>${esc(u.nombre)}</b><br><span class="muted small" data-tel="${u.id}"></span><span class="muted small">${u.id===S.uid?' · (tú)':''}</span></td><td><input type="text" value="${esc(u.depto||'')}" data-dep="${u.id}" style="width:90px;padding:5px 7px" list="dlu"><div class="small" data-otras="${u.id}"></div></td><td><select data-rol="${u.id}" style="width:auto;padding:5px 7px" ${u.id===S.uid?'disabled':''}>${Object.entries(ROLES).map(([k,v])=>`<option value="${k}" ${u.rol===k?'selected':''}>${v}</option>`).join('')}</select>${u.rol==='mantencion'?`<br><select data-emp="${u.id}" style="width:auto;padding:5px 7px;margin-top:4px"><option value="">— empresa —</option>${Object.values(S.empresas).map(e=>`<option value="${e.id}" ${u.empresa_id===e.id?'selected':''}>${esc(e.nombre)}</option>`).join('')}</select>`:''}</td><td><select data-est="${u.id}" style="width:auto;padding:5px 7px" ${u.id===S.uid?'disabled':''}><option value="activo" ${u.estado==='activo'?'selected':''}>Activo</option><option value="pendiente" ${u.estado==='pendiente'?'selected':''}>Pendiente</option><option value="bloqueado" ${u.estado==='bloqueado'?'selected':''}>Bloqueado</option></select>${CFG.LOCAL&&u.id!==S.uid?`<br><a href="#" class="small" data-clave="${u.id}">Nueva contraseña</a> · <a href="#" class="small" data-cses="${u.id}">Cerrar sesiones</a>`:''}</td></tr>`;
   el.innerHTML=`<datalist id="dlu">${Object.keys(S.unidades).map(d=>`<option value="${esc(d)}">`).join('')}</datalist>${pend.length?`<div class="card"><h3>Solicitudes pendientes (${pend.length})</h3><table><thead><tr><th>Nombre</th><th>Depto</th><th>Rol</th><th>Estado</th></tr></thead><tbody>${pend.map(row).join('')}</tbody></table></div>`:''}
-  <div class="card"><h3>Usuarios (${act.length})</h3><div style="overflow:auto"><table><thead><tr><th>Nombre</th><th>Depto</th><th>Rol</th><th>Estado</th></tr></thead><tbody>${act.map(row).join('')||'<tr><td colspan="4" class="muted">Sin usuarios</td></tr>'}</tbody></table></div><p class="small muted">Los usuarios se registran solos desde la pantalla de inicio de sesión ("Crear cuenta") y aparecen aquí como pendientes. Asigna depto y rol, y actívalos.</p></div>`;
+  ${CFG.LOCAL?`<div class="card"><div class="row wrap"><h3 class="grow" style="margin:0">Invitar por correo</h3><button class="btn sm" id="bInvitar">Invitar</button></div><p class="small muted">Crea la cuenta de un residente, del comité o de conserjería: le llega un correo para elegir su contraseña, con lo que puede hacer en la app y cómo dejarla como ícono en su teléfono.</p><div id="uInv"></div></div>`:''}
+  <div class="card"><h3>Usuarios (${act.length})</h3><div style="overflow:auto"><table><thead><tr><th>Nombre</th><th>Depto</th><th>Rol</th><th>Estado</th></tr></thead><tbody>${act.map(row).join('')||'<tr><td colspan="4" class="muted">Sin usuarios</td></tr>'}</tbody></table></div><p class="small muted">${CFG.LOCAL?'También pueden registrarse solos desde la pantalla de inicio de sesión ("Crear cuenta"): aparecen arriba como pendientes. ':'Los usuarios se registran solos desde la pantalla de inicio de sesión ("Crear cuenta") y aparecen aquí como pendientes. '}Asigna depto y rol, y actívalos: al aprobarlos les llega un correo de bienvenida, y al pasar a alguien al comité o a conserjería, uno con sus nuevas funciones.</p></div>`;
+  if(CFG.LOCAL){ const pend=()=>q(sb.local.invitaciones()).then(r=>{ const x=$('#uInv',el); if(!x) return; x.innerHTML=r.length?`<div class="list">${r.map(i=>`<div class="item static"><div class="hd"><b>${esc(S.users[i.id]?.nombre||i.email)}</b><span class="pill ${i.vigente?'wa':'mu'}">${i.vigente?'Aún no activa su cuenta':'El enlace venció'}</span></div><div class="meta">${esc(i.email)}${S.users[i.id]?.depto?' · depto '+esc(S.users[i.id].depto):''} · ${i.vigente?'enlace válido hasta el '+fmtDate(i.expira):'vencido el '+fmtDate(i.expira)}</div><div class="row acc"><button class="btn sec sm" data-reinv="${esc(i.email)}">Reenviar invitación</button></div></div>`).join('')}</div>`:''; }).catch(()=>{});
+    pend(); $('#bInvitar',el).addEventListener('click',()=>invitarModal({}, pend));
+    el.addEventListener('click', async e=>{ const b=e.target.closest('[data-reinv]'); if(!b) return; busy(b,true,'Enviando…'); const r=await invitarVarios([{linea:b.dataset.reinv, email:b.dataset.reinv}]); busy(b,false); toast(r.err.length?r.err[0]:'Invitación reenviada con un enlace nuevo'+(r.sinCorreo?' (en cola: falta configurar el correo del edificio)':'')); pend(); }); }
   el.addEventListener('click', async e=>{ const a=e.target.closest('[data-clave]'); if(!a) return; e.preventDefault(); const u=S.users[a.dataset.clave]; const clave=await askText('Nueva contraseña para '+(u?.nombre||'el usuario')+' (mínimo 12 caracteres; pídele que la cambie al entrar)'); if(clave===null) return;
     if(clave.length<12){ toast('La contraseña debe tener al menos 12 caracteres'); return; } try{ await q(sb.local.restablecer(a.dataset.clave, clave)); toast('Contraseña restablecida. Entrégasela a la persona.'); }catch(err){ toast('Error: '+errMsg(err)); } });
   el.addEventListener('change', async e=>{ const t=e.target; const id=t.dataset.rol||t.dataset.est||t.dataset.dep||t.dataset.emp; if(!id) return; const up={}; if(t.dataset.rol) up.rol=t.value; if(t.dataset.est) up.estado=t.value; if(t.dataset.dep) up.depto=t.value.trim(); if(t.dataset.emp) up.empresa_id=t.value||null; try{ await q(T('usuarios').update(up).eq('id',id)); toast('Usuario actualizado'); }catch(err){ toast('Error: '+errMsg(err)); } });

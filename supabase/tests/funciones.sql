@@ -991,3 +991,21 @@ select t.ok((select identidad_at is not null from registro_personas where id = :
 select t.soy(:'a1'); update registro_personas set rut = '11.111.111-1' where id = :'pv';
 select t.ok((select identidad_at is null from registro_personas where id = :'pv'), 'si cambia el RUT, la verificación se anula');
 \echo 'OK: identidad verificada en persona'
+
+-- ============ correos de bienvenida y de cambio de rol ============
+reset role; select set_config('request.jwt.claim.sub', '', false);
+\set b1 '00000000-0000-0000-0000-0000000000b2'
+insert into auth.users (id, email) values (:'b1', 'nueva@ejemplo.cl');
+select t.soy(:'b1'); insert into usuarios (id, edificio_id, nombre, depto) values (:'b1', :'ea', 'Nora Nueva', '102');
+select t.soy(:'a1');
+update edificios set url_app = 'https://torre-a.ejemplo.cl/' where id = :'ea';
+update usuarios set estado = 'activo', rol = 'residente' where id = :'b1';
+reset role; select set_config('request.jwt.claim.sub', '', false);
+select t.ok((select count(*) = 1 from correos where para = 'nueva@ejemplo.cl' and asunto like 'Ya puedes entrar a Mi Edificio%' and texto like 'Hola Nora:%' and texto like '%Agregar a pantalla de inicio%' and texto like '%https://torre-a.ejemplo.cl/%' and texto like '%Anunciar visitas%'), 'al aprobar una cuenta llega la bienvenida con lo que puede hacer y la guía del teléfono');
+select t.soy(:'a1'); update usuarios set nombre = 'Nora N.' where id = :'b1';
+reset role; select set_config('request.jwt.claim.sub', '', false);
+select t.ok((select count(*) = 1 from correos where para = 'nueva@ejemplo.cl'), 'otros cambios no envían correos');
+select t.soy(:'a1'); update usuarios set rol = 'comite' where id = :'b1';
+reset role; select set_config('request.jwt.claim.sub', '', false);
+select t.ok((select count(*) = 1 from correos where para = 'nueva@ejemplo.cl' and asunto like 'Te sumaste al comité%' and texto like '%Aprobar multas%' and texto like '%verificación en dos pasos%'), 'al pasar al comité llega el correo con sus funciones');
+\echo 'OK: correos de bienvenida y de cambio de rol'

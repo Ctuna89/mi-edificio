@@ -98,7 +98,7 @@ Cualquier otro túnel o proxy inverso con HTTPS también sirve, siempre que reen
 
 1. Abre la app → **Crear cuenta** → **Configura tu edificio**. La primera cuenta crea el edificio y queda como su **administrador**.
 2. Se abre el **asistente de configuración**, 9 pasos: datos del edificio, unidades y alícuotas, datos bancarios, espacios comunes, visitas y estacionamientos, datos personales, acceso desde internet, respaldo en la nube e invitación. Se guarda al avanzar. Puedes dejarlo y retomarlo desde Inicio o Administración → Edificio.
-3. Comparte la dirección de la app (la de internet, si la activaste) con residentes y conserjes. Cada persona crea su cuenta y queda **pendiente**: aparece en Administración → Usuarios, donde le asignas depto y rol y la activas.
+3. Invita a la comunidad por correo (último paso del asistente, Administración → Usuarios → "Invitar", o "Invitar a la app" en el Registro): a cada persona le llega un enlace para elegir su contraseña, lo que puede hacer según su rol y cómo dejar la app como ícono en su teléfono, y entra ya aprobada. Necesita el correo del edificio configurado y, para que el enlace funcione fuera del edificio, el acceso desde internet. También puedes compartir la dirección de la app: quien crea su cuenta solo queda **pendiente** en Administración → Usuarios, donde le asignas depto y rol y la activas; al activarla le llega un correo de bienvenida. Al pasar a alguien al comité o a conserjería le llega un correo con sus nuevas funciones.
 
 Como administrador tienes el selector **"Ver como"** para revisar la interfaz de cada rol (solo cambia la vista, no tus permisos).
 
