@@ -511,10 +511,20 @@ async function consultar(uid, q) {
     sql = `select coalesce(jsonb_agg(to_jsonb(x)), '[]') as r from (select * from ${T}${donde}${q.ord ? ` order by ${ident(q.ord.k)} ${q.ord.asc ? 'asc' : 'desc'}` : ''}${q.lim ? ' limit ' + Math.max(1, Math.min(10000, Number(q.lim) | 0)) : ''}) x`;
   } else if (q.op === 'insert' || q.op === 'upsert') {
     if (!cols.length) throw new Fallo('Sin datos');
-    const lista = cols.map(ident).join(', ');
-    sql = `insert into ${T} as t (${lista}) select ${lista} from jsonb_populate_recordset(null::${T}, ${p(filas)})`;
-    if (q.op === 'upsert') { const pk = TABLAS.get(q.t).pk; const resto = cols.filter(c => !pk.includes(c)); sql += ` on conflict (${pk.map(ident).join(', ')}) do ${resto.length ? 'update set ' + resto.map(c => `${ident(c)} = excluded.${ident(c)}`).join(', ') : 'nothing'}`; }
-    sql += dev;
+    // Filas con distintas columnas: cada grupo se guarda con las suyas, así lo que una fila no trae toma el valor por
+    // defecto de la columna (no queda nulo). Todo en una sola transacción.
+    const grupos = new Map();
+    for (const f of filas) { const k = Object.keys(f || {}).sort().join('\u0000'); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(f); }
+    const sentencias = [...grupos.values()].map(g => {
+      const P2 = [], cs = Object.keys(g[0] || {});
+      if (!cs.length) return g.map(() => [`insert into ${T} as t default values${dev}`, []]);
+      const lista = cs.map(ident).join(', ');
+      let s2 = `insert into ${T} as t (${lista}) select ${lista} from jsonb_populate_recordset(null::${T}, $1::jsonb)`; P2.push(JSON.stringify(g));
+      if (q.op === 'upsert') { const pk = TABLAS.get(q.t).pk; const resto = cs.filter(c => !pk.includes(c)); s2 += ` on conflict (${pk.map(ident).join(', ')}) do ${resto.length ? 'update set ' + resto.map(c => `${ident(c)} = excluded.${ident(c)}`).join(', ') : 'nothing'}`; }
+      return [[s2 + dev, P2]];
+    }).flat();
+    const r = await como(uid, async tx => { const filasR = []; for (const [s2, P2] of sentencias) filasR.push(...(await tx.query(s2, P2)).rows); return { rows: filasR }; });
+    return q.ret ? r.rows.map(x => x.r) : null;
   } else if (q.op === 'update') {
     if (!cols.length || !filtros.length) throw new Fallo('Una actualización necesita datos y al menos un filtro');
     const j = p(filas[0]); sql = `update ${T} as t set ${cols.map(c => `${ident(c)} = (jsonb_populate_record(null::${T}, ${j})).${ident(c)}`).join(', ')}${donde}${dev}`;
